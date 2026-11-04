@@ -122,18 +122,10 @@ class _BytestringT(VyperType):
         if node.get("value.id") != cls._id:
             raise UnexpectedValue("Node id does not match type name")
 
-        return cls.from_subscript(node.slice)
-
-    @classmethod
-    def from_subscript(cls, node: vy_ast.VyperNode) -> "_BytestringT":
-        """
-        Note: `node` should be the slice of a Subscript node !
-        """
-
-        length = get_index_value(node)
+        length = get_index_value(node.slice)
 
         if length == 0:
-            raise InvalidType(f"{cls._id} cannot have length of 0", node)
+            raise InvalidType(f"{cls._id} cannot have length of 0", node.slice)
 
         return cls(length)
 
