@@ -91,8 +91,6 @@ class HashMapT(_SubscriptableT):
     def from_annotation(cls, node: vy_ast.Subscript) -> "HashMapT":
         if (
             not isinstance(node, vy_ast.Subscript)
-            or not isinstance(node.slice, vy_ast.Tuple)
-            or len(node.slice.elements) != 2
         ):
             raise StructureException(
                 (
@@ -102,7 +100,26 @@ class HashMapT(_SubscriptableT):
                 node,
             )
 
-        k_ast, v_ast = node.slice.elements
+        return cls.from_subscript(node.slice)
+
+    @classmethod
+    def from_subscript(cls, node: vy_ast.VyperNode) -> "HashMapT":
+        """
+        Note: `node` should be the slice of a Subscript node !
+        """
+        if (
+            not isinstance(node, vy_ast.Tuple)
+            or len(node.elements) != 2
+        ):
+            raise StructureException(
+                (
+                    "HashMap must be defined with a key type and a value type, "
+                    "e.g. my_hashmap: HashMap[k, v]"
+                ),
+                node,
+            )
+
+        k_ast, v_ast = node.elements
         key_type = type_from_annotation(k_ast)
         if not key_type._as_hashmap_key:
             raise InvalidType("can only use primitive types as HashMap key!", k_ast)
@@ -458,12 +475,20 @@ class DArrayT(_SequenceT):
         if not isinstance(node, vy_ast.Subscript):
             raise StructureException(err_msg, node)
 
-        if not isinstance(node.slice, vy_ast.Tuple) or len(node.slice.elements) != 2:
-            raise StructureException(err_msg, node.slice)
+        return cls.from_subscript(node.slice)
 
-        length = get_index_value(node.slice.elements[1])
+    @classmethod
+    def from_subscript(cls, node: vy_ast.VyperNode) -> "HashMapT":
+        """
+        Note: `node` should be the slice of a Subscript node !
+        """
 
-        value_node = node.slice.elements[0]
+        if not isinstance(node, vy_ast.Tuple) or len(node.elements) != 2:
+            raise StructureException(err_msg, node)
+
+        length = get_index_value(node.elements[1])
+
+        value_node = node.elements[0]
         value_type = type_from_annotation(value_node)
         if not value_type._as_darray:
             raise StructureException(f"Arrays of {value_type} are not allowed", value_node)
