@@ -572,8 +572,8 @@ class TupleT(VyperType):
             raise ArrayIndexException("Index out of range", node)
 
     def get_subscripted_type(self, node):
-        node = node.reduced()
-        return self.member_types[node.value]
+        index = node.slice.reduced()
+        return self.member_types[index.value]
 
     def compare_type(self, other):
         if isinstance(other, BottomT):

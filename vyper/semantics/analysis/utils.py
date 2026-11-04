@@ -367,7 +367,7 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
             ret = []
             for t in types_list:
                 t.validate_index_type(node.slice)
-                elem_t = t.get_subscripted_type(node.slice)
+                elem_t = t.get_subscripted_type(node)
 
                 # skip duplicates, can happen because of `[x][0]`:
                 # `types_list` for `[x]` is `[DArray(T,1), SArray(T, 1)]`
@@ -379,7 +379,7 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
 
         t = get_exact_type_from_node(node.value)
         t.validate_index_type(node.slice)
-        return [t.get_subscripted_type(node.slice)]
+        return [t.get_subscripted_type(node)]
 
     def visit_Tuple(self, node):
         types_list = [self._exact_type(i) for i in node.elements]

@@ -466,14 +466,14 @@ class VyperType:
         raise StructureException(f"{self} is not callable", node)
 
     @classmethod
-    def get_subscripted_type(self, node: vy_ast.VyperNode) -> None:
+    def get_subscripted_type(self, node: vy_ast.Subscript) -> VyperType:
         """
         Return the type of a subscript expression, e.g. x[1]
 
         Arguments
         ---------
-        node: Index
-            Vyper ast node from the `slice` member of a Subscript node
+        node: Subscript
+            Subscript node
 
         Returns
         -------
