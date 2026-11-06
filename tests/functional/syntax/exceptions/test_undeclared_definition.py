@@ -79,5 +79,5 @@ def test_undeclared_name_as_subscript():
 def foo():
     x: uint256[NOPE] = [0]
     """
-    with pytest.raises(UndeclaredDefinition, match="'NOPE' has not been declared"):
+    with pytest.raises(UndeclaredDefinition, match="No 'NOPE' in scope"):
         compiler.compile_code(code)

@@ -406,7 +406,7 @@ def bar() -> uint256:
     """
     with pytest.raises(UndeclaredDefinition) as e:
         compile_code(contract)
-    assert "'nonexistent_module' has not been declared" in str(e.value)
+    assert "No 'nonexistent_module' in scope" in str(e.value)
 
 
 def test_override_module_not_imported(make_input_bundle):
@@ -424,4 +424,4 @@ def bar() -> uint256:
     input_bundle = make_input_bundle({"abstract_m.vy": abstract_m})
     with pytest.raises(UndeclaredDefinition) as e:
         compile_code(contract, input_bundle=input_bundle)
-    assert "'abstract_m' has not been declared" in str(e.value)
+    assert "No 'abstract_m' in scope" in str(e.value)

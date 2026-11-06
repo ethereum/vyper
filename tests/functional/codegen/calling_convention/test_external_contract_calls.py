@@ -11,7 +11,6 @@ from vyper.exceptions import (
     StateAccessViolation,
     StructureException,
     UndeclaredDefinition,
-    UnknownType,
 )
 from vyper.utils import method_id
 
@@ -1183,7 +1182,7 @@ interface Foo:
 def bar(arg1: address, arg2: int128) -> int128:
     return staticcall Foo(arg1).foo(arg2)
 """
-    with pytest.raises(UnknownType):
+    with pytest.raises(UndeclaredDefinition):
         compile_code(contract)
 
 
@@ -1351,7 +1350,7 @@ def foo(contract_address: address) -> int128:
     return staticcall self.bar_contract.bar()
     """
 
-    with pytest.raises(UnknownType):
+    with pytest.raises(UndeclaredDefinition):
         get_contract(contract_1)
 
 
@@ -1508,7 +1507,7 @@ interface Bar:
 bar_contract: Barr
     """
 
-    assert_compile_failed(lambda: get_contract(contract_1), UnknownType)
+    assert_compile_failed(lambda: get_contract(contract_1), UndeclaredDefinition)
 
 
 FAILING_CONTRACTS_STRUCTURE_EXCEPTION = [

@@ -9,7 +9,7 @@ from vyper.exceptions import (
     StructureException,
     SyntaxException,
     TypeMismatch,
-    UnknownType,
+    UndeclaredDefinition,
 )
 
 fail_list = [
@@ -263,8 +263,8 @@ def foo():
     for i: DynArra[uint256, 3] in [1, 2, 3]:
         pass
     """,
-        UnknownType,
-        "No builtin or user-defined type named 'DynArra'.",
+        UndeclaredDefinition,
+        "No 'DynArra' in scope",
         "Did you mean 'DynArray'?",
         "DynArra",
     ),
@@ -282,8 +282,8 @@ def foo():
         uint9 in [1,2,3]:
         pass
     """,
-        UnknownType,
-        "No builtin or user-defined type named 'uint9'.",
+        UndeclaredDefinition,
+        "No 'uint9' in scope",
         "Did you mean 'uint96', or maybe 'uint8'?",
         "uint9",
     ),
@@ -299,8 +299,8 @@ def foo():
         ] in [1,2,3]:
         pass
     """,
-        UnknownType,
-        "No builtin or user-defined type named 'uint9'.",
+        UndeclaredDefinition,
+        "No 'uint9' in scope",
         "Did you mean 'uint96', or maybe 'uint8'?",
         "uint9",
     ),
@@ -446,7 +446,7 @@ def test_range_fail(bad_code, error_type, message, hint, source_code):
         compiler.compile_code(bad_code)
     assert message == exc_info.value._message
     assert hint == exc_info.value.hint
-    assert source_code == exc_info.value.args[1].get_original_node().node_source_code
+    assert source_code == exc_info.value.annotations[0].get_original_node().node_source_code
 
 
 @pytest.mark.parametrize(

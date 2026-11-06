@@ -2,30 +2,42 @@ import pytest
 
 from vyper.builtins.functions import BUILTIN_FUNCTIONS
 from vyper.compiler import compile_code
-from vyper.exceptions import InvalidType, UnknownType
+from vyper.exceptions import InvalidReference, InvalidType, UndeclaredDefinition
 from vyper.semantics.environment import CONSTANT_ENVIRONMENT_VARS, MUTABLE_ENVIRONMENT_VARS
 
 fail_list = [
-    """
+    (
+        """
 x: bat
     """,
-    """
+        UndeclaredDefinition,
+    ),
+    (
+        """
 x: HashMap[int, int128]
     """,
-    """
+        UndeclaredDefinition,
+    ),
+    (
+        """
 struct A:
     b: B
     """,
-    """
+        UndeclaredDefinition,
+    ),
+    (
+        """
 v: uint256
-x: v # unknown type because to refer to `v` it would be `self.v`
+x: v # bad reference because to refer to `v` it would be `self.v` (also invalid)
     """,
+        InvalidReference,
+    ),
 ]
 
 
-@pytest.mark.parametrize("bad_code", fail_list)
-def test_unknown_type_exception(bad_code, get_contract):
-    with pytest.raises(UnknownType):
+@pytest.mark.parametrize("bad_code,exc", fail_list)
+def test_unknown_type_exception(bad_code, exc, get_contract):
+    with pytest.raises(exc):
         get_contract(bad_code)
 
 

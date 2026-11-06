@@ -25,7 +25,7 @@ from vyper.semantics.analysis.common import VyperNodeVisitorBase
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.namespace import get_namespace
-from vyper.semantics.types.base import TYPE_T, BottomT, VyperType
+from vyper.semantics.types.base import TYPE_T, BottomT, TypeConstructor, VyperType
 from vyper.semantics.types.bytestrings import BytesT, StringT
 
 if TYPE_CHECKING:
@@ -71,6 +71,8 @@ def uses_state(var_accesses: Iterable[VarAccess]) -> bool:
 def _raise_if_type(t: VyperType, node: vy_ast.VyperNode):
     if isinstance(t, TYPE_T):
         raise InvalidReference(f"not a variable or literal: '{t.typedef}'", node)
+    if isinstance(t, TypeConstructor):
+        raise InvalidReference(f"not a variable or literal: '{t.constructor._id}'", node)
 
 
 class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
@@ -351,7 +353,7 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
                 # are in the namespace as the class, not an instance, so they
                 # reach here instead of the TYPE_T branch above. they are type
                 # constructors, not values.
-                raise InvalidReference(f"not a variable or literal: '{node.id}'", node)
+                return [TypeConstructor(t)]
 
             return [t.typ]
 
@@ -363,7 +365,7 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
         if isinstance(node.value, (vy_ast.List, vy_ast.Subscript)):
             # no expected type reaches the base (cf. `ExprVisitor.visit_Subscript`),
             # so its wildcards are not kept
-            types_list = get_possible_types_from_node(node.value)
+            types_list = get_possible_types_from_node(node.value, allow_type_exprs=True)
             ret = []
             for t in types_list:
                 t.validate_index_type(node.slice)
@@ -377,21 +379,34 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
                     ret.append(elem_t)
             return ret
 
-        t = get_exact_type_from_node(node.value)
+        t = get_exact_type_from_node(node.value, allow_type_exprs=True)
         t.validate_index_type(node.slice)
         return [t.get_subscripted_type(node)]
 
     def visit_Tuple(self, node):
-        types_list = [self._exact_type(i) for i in node.elements]
-        return [TupleT(types_list)]
+        types_list = [self._exact_type(i, allow_type_exprs=True) for i in node.elements]
 
-    def _exact_type(self, node):
+        # Are all members types, or are they all values
+        is_type_exprs = isinstance(types_list[0], TYPE_T)
+        assert all(isinstance(t, TYPE_T) == is_type_exprs for t in types_list)
+
+        if is_type_exprs:
+            # TODO: This doesn't reuse the types, but they are cached, so maybe it's fine ?
+            return [TYPE_T(TupleT.from_annotation(node))]
+
+            # Hoist the TYPE_T outside the tuple
+            # TODO: This doesn't validate
+            # return [TYPE_T(TupleT(tuple(t.typedef for t in types_list)))]
+        else:
+            return [TupleT(types_list)]
+
+    def _exact_type(self, node, allow_type_exprs: bool = False):
         # like `get_exact_type_from_node`, but a member which is not typed
         # yet keeps its wildcards if this synthesizer does
         if not self.keep_wildcards or "type" in node._metadata:
-            return get_exact_type_from_node(node)
+            return get_exact_type_from_node(node, allow_type_exprs=allow_type_exprs)
 
-        types_list = self.visit(node)
+        types_list = self.visit(node, allow_type_exprs=allow_type_exprs)
         if len(types_list) > 1:
             raise StructureException("Ambiguous type", node)
         return types_list[0]
@@ -531,6 +546,10 @@ def _get_expr_info_helper(node: vy_ast.ExprNode, allow_type_exprs: bool = False)
         if isinstance(info, VyperType):
             return ExprInfo(TYPE_T(info), modifiability=Modifiability.CONSTANT)
 
+        if isinstance(info, type) and issubclass(info, VyperType):
+            # catch `Bytes`, `String`, `DynArray`, and `HashMap`
+            raise InvalidReference(f"not a variable or literal: '{info._id}'", node)
+
         raise CompilerPanic(f"unreachable! {info}", node)
 
     if isinstance(node, vy_ast.Attribute):
@@ -576,7 +595,7 @@ def _get_expr_info_helper(node: vy_ast.ExprNode, allow_type_exprs: bool = False)
 
     # If it's a Subscript, propagate the subscriptable varinfo
     if isinstance(node, vy_ast.Subscript):
-        info = get_expr_info(node.value)
+        info = get_expr_info(node.value, allow_type_exprs=True)
 
         # the expression is only as modifiable as its most modifiable
         # part. e.g. `a[block.number]` is not a compile-time constant,

@@ -202,5 +202,7 @@ def test_parameterized_type_message():
 def foo():
     x: uint256 = DynArray[uint256, 3]
     """
-    with pytest.raises(InvalidReference, match="not a variable or literal: 'DynArray'"):
+    with pytest.raises(InvalidReference) as excinfo:
         compiler.compile_code(code)
+
+    assert excinfo.value.message == "not a variable or literal: 'DynArray[uint256, 3]'"
