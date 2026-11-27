@@ -14,7 +14,7 @@ from vyper.cli.vyper_json import (
 )
 from vyper.compiler import OUTPUT_FORMATS, compile_code, compile_from_file_input
 from vyper.compiler.input_bundle import JSONInput, JSONInputBundle
-from vyper.exceptions import JSONError, SyntaxException, TypeMismatch
+from vyper.exceptions import JSONError, StructureException, SyntaxException, TypeMismatch
 
 FOO_CODE = """
 import contracts.ibar as IBar
@@ -311,6 +311,23 @@ def test_exc_handler_to_dict_compiler(input_json):
     error = result["errors"][0]
     assert error["component"] == "compiler"
     assert error["type"] == "TypeMismatch"
+
+
+# see https://github.com/vyperlang/vyper/issues/5119
+def test_malformed_json_interface_content(input_json):
+    input_json["interfaces"]["contracts/ibar.json"] = {"content": "{this is not valid json"}
+    with pytest.raises(StructureException, match="invalid JSON in interface file"):
+        compile_json(input_json)
+
+
+def test_malformed_json_interface_content_to_dict(input_json):
+    input_json["interfaces"]["contracts/ibar.json"] = {"content": "{this is not valid json"}
+    result = compile_json(input_json, exc_handler_to_dict)
+    assert len(result["errors"]) == 1
+    error = result["errors"][0]
+    assert error["component"] == "compiler", error
+    assert error["type"] == "StructureException"
+    assert "invalid JSON in interface file `contracts/ibar.json`" in error["message"]
 
 
 def test_unknown_storage_layout_overrides(input_json):
