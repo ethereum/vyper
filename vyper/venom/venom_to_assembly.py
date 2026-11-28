@@ -295,8 +295,9 @@ class VenomCompiler:
         target_op: IROperand,
         depth: int,
         dry_run: bool,
+        reach: int = -16,
     ) -> None:
-        while depth < -16:
+        while depth < reach:
             candidate_depth = self._select_spill_candidate(stack, stack_ops, depth)
             if candidate_depth is None:
                 return
@@ -362,6 +363,14 @@ class VenomCompiler:
                 continue
 
             if op in next_liveness:
+                depth = stack.get_depth(op)
+                if depth < -15:
+                    # out of DUP16 reach. spill values above `op` until their
+                    # next use: dup() would spill and reload them around this
+                    # one DUP, leaving `op` as deep for its next copy
+                    self._reduce_depth_via_spill(
+                        assembly, stack, spilled, ops, op, depth, dry_run=False, reach=-15
+                    )
                 self.dup_op(assembly, stack, op)
 
             # guaranteed by store expansion

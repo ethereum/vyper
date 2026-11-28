@@ -342,7 +342,7 @@ def test_deep_dup_peak_spill_end_tracks_partial_prefix() -> None:
     assert len(spiller._spill_free_slots) == spill_count
 
 
-def test_partial_deep_dup_integration() -> None:
+def test_deep_dup_integration() -> None:
     ctx = IRContext()
     fn = ctx.create_function("deep_dup")
     bb = fn.get_basic_block()
@@ -365,14 +365,18 @@ def test_partial_deep_dup_integration() -> None:
     assert opcodes.count("MSTORE") == 1
     assert opcodes.count("MLOAD") == 1
     assert opcodes.count("DUP16") == 1
+    # the top value is spilled so DUP16 reaches target, and stays in memory
+    # until the next add uses it
     store_idx = opcodes.index("MSTORE")
-    assert opcodes[store_idx - 1 : store_idx + 5] == [
+    assert opcodes[store_idx - 1 : store_idx + 7] == [
         "PUSH3",
         "MSTORE",
         "DUP16",
+        "PUSH1",
+        "ADD",
         "PUSH3",
         "MLOAD",
-        "SWAP1",
+        "ADD",
     ]
     assert compiler.spiller.peak_spill_end == 0x10020
 
@@ -685,3 +689,4 @@ def {name}() -> uint256:
     two = peak_spill_end(state + spilling_fn("f") + spilling_fn("g"))
     assert one > 0
     assert two == one
+
