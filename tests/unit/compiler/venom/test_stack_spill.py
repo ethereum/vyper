@@ -381,6 +381,126 @@ def test_deep_dup_integration() -> None:
     assert compiler.spiller.peak_spill_end == 0x10020
 
 
+def test_deep_dup_keeps_join_values_in_place() -> None:
+    # `then` copies `target` from below 16 values: 13 that are live into
+    # `join`, `dies` (last used in `then`), `lives` (live into `join`) and
+    # the other operand of the add. none of them can be left in memory:
+    # `lives` is expected in the stack layout of `join`, and spilling `dies`
+    # from beneath `lives` would move a value of that layout. the copy
+    # spills and reloads the value on top instead.
+    loads = "\n".join(f"        %v{i} = calldataload {i}" for i in range(1, 14))
+    sums = "\n".join(f"        %s{i} = add %s{i - 1}, %v{i}" for i in range(2, 14))
+    ctx = parse_venom(f"""
+    function deep_dup {{
+    main:
+        %target = calldataload 0
+{loads}
+        %cond = calldataload 100
+        jnz %cond, @then, @else
+    then:
+        %dies = calldataload 101
+        %addend = calldataload 102
+        %lives = calldataload 103
+        %copy = add %addend, %target
+        sstore 0, %copy
+        sstore 1, %dies
+        jmp @join
+    else:
+        %other = calldataload 104
+        jmp @join
+    join:
+        %new = phi @then, %lives, @else, %other
+        %s1 = add %new, %v1
+{sums}
+        %total = add %s13, %target
+        sstore 2, %total
+        stop
+    }}
+    """)
+    fn = next(iter(ctx.functions.values()))
+    ctx.mem_allocator.fn_eom[fn] = 0x10000
+    compiler = VenomCompiler(ctx)
+    asm = compiler.generate_evm_assembly(no_optimize=True)
+    opcodes = _ops_only_strings(asm)
+
+    assert opcodes.count("MSTORE") == 1
+    assert opcodes.count("MLOAD") == 1
+    store_idx = opcodes.index("MSTORE")
+    assert opcodes[store_idx - 1 : store_idx + 6] == [
+        "PUSH3",
+        "MSTORE",
+        "DUP16",
+        "PUSH3",
+        "MLOAD",
+        "SWAP1",
+        "ADD",
+    ]
+    assert compiler.spiller.peak_spill_end == 0x10020
+
+
+@pytest.mark.parametrize(
+    "num_args,expected",
+    [
+        # 17 stack operands, the most a call can swap into place: the
+        # argument on top is spilled and stays in memory until the call
+        pytest.param(
+            17,
+            ["PUSH3", "MSTORE", "DUP16", "PUSH1", "CALLDATALOAD"]
+            + ["PUSH3", "MLOAD", "SWAP2", "SWAP1", "JUMP"],
+            id="17_operands",
+        ),
+        # 18 stack operands: nothing is left in memory. the two arguments on
+        # top are spilled and reloaded around the copy, and the call finds
+        # every argument in place
+        pytest.param(
+            18,
+            ["PUSH3", "MSTORE", "PUSH3", "MSTORE", "DUP16", "PUSH3", "MLOAD", "PUSH3", "MLOAD"]
+            + ["SWAP2", "PUSH1", "CALLDATALOAD", "JUMP"],
+            id="18_operands",
+        ),
+    ],
+)
+def test_deep_dup_before_invoke(num_args: int, expected: list[str]) -> None:
+    # the second to last argument of the call is a copy of `target`, taken
+    # from below `other` and the arguments computed so far
+    args = "\n".join(f"        %a{i} = calldataload {i}" for i in range(1, num_args - 1))
+    invoke_args = ", ".join(f"%a{i}" for i in range(num_args, 0, -1))
+    params = "\n".join(f"        %p{i} = param" for i in range(1, num_args + 1))
+    ctx = parse_venom(f"""
+    function main {{
+    main:
+        %target = calldataload 0
+        %other = calldataload 100
+{args}
+        %a{num_args - 1} = %target
+        %a{num_args} = calldataload {num_args}
+        invoke @callee, {invoke_args}
+        sstore 0, %other
+        sstore 1, %target
+        stop
+    }}
+
+    function callee {{
+    callee:
+{params}
+        %retpc = param
+        ret %retpc
+    }}
+    """)
+    for fn in ctx.functions.values():
+        ctx.mem_allocator.fn_eom[fn] = 0x10000
+    compiler = VenomCompiler(ctx)
+    asm = compiler.generate_evm_assembly(no_optimize=True)
+    opcodes = _ops_only_strings(asm)
+
+    num_spills = expected.count("MSTORE")
+    assert opcodes.count("MSTORE") == num_spills
+    assert opcodes.count("MLOAD") == num_spills
+    store_idx = opcodes.index("MSTORE")
+    assert opcodes[store_idx - 1 : store_idx - 1 + len(expected)] == expected
+    assert compiler.spiller.peak_spill_end == 0x10000 + 32 * num_spills
+
+
 def test_stack_reorder_spills_before_swap() -> None:
     ctx = IRContext()
     compiler = VenomCompiler(ctx)
