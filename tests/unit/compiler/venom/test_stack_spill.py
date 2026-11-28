@@ -690,3 +690,47 @@ def {name}() -> uint256:
     assert one > 0
     assert two == one
 
+
+def _wide_struct_source(n: int) -> str:
+    fields = [f"    x{i}: uint256" for i in range(n)]
+    fields.append("    d: DynArray[uint256, 3]")
+    fields.extend(f"    y{i}: uint256" for i in range(n))
+    struct_body = "\n".join(fields)
+    return f"""
+struct S:
+{struct_body}
+
+s: S
+
+@external
+def set(a: S):
+    self.s = a
+
+@external
+@view
+def get() -> S:
+    return self.s
+    """
+
+
+@pytest.mark.parametrize(
+    "opt_level", [OptimizationLevel.GAS, OptimizationLevel.O3, OptimizationLevel.CODESIZE]
+)
+def test_wide_struct_store_code_size(get_contract, opt_level):
+    # the words read from calldata wait on the stack until they are stored,
+    # so the calldata pointer that addresses the later fields is copied from
+    # below DUP16 reach once per field. doubling the field count must not
+    # more than double the code.
+    settings = Settings(experimental_codegen=True, optimize=opt_level)
+
+    def runtime_size(n):
+        source = _wide_struct_source(n)
+        out = compile_code(source, output_formats=["bytecode_runtime"], settings=settings)
+        return len(out["bytecode_runtime"])
+
+    assert runtime_size(32) < 2 * runtime_size(16)
+
+    c = get_contract(_wide_struct_source(32), compiler_settings=settings)
+    value = (*range(1, 33), [100, 101, 102], *range(33, 65))
+    c.set(value)
+    assert c.get() == value
