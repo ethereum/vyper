@@ -138,6 +138,30 @@ N: constant(uint8) = 4
     assert f["outputs"][0]["type"] == "uint256[11]"
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        """
+@external
+def f(a: uint256[(1 - 2) + 3]):
+    pass
+        """,
+        """
+N: constant(int256) = (1 - 2) + 3
+
+@external
+def f(a: uint256[N]):
+    pass
+        """,
+    ],
+)
+def test_annotation_size_signed_intermediate(code):
+    # a negative intermediate is fine when the expression checks as a
+    # signed type, as it would as a constant's value
+    abi = compile_code(code, output_formats=["abi"])["abi"]
+    assert abi[0]["inputs"][0]["type"] == "uint256[2]"
+
+
 def test_annotation_size_decimal_subexpr():
     code = """
 x: public(uint256[floor(2.5) + 1])

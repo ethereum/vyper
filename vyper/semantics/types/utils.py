@@ -11,6 +11,7 @@ from vyper.exceptions import (
     StructureException,
     UndeclaredDefinition,
     UnknownType,
+    VyperException,
 )
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
@@ -267,15 +268,21 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
 
 def check_size_expr(node: vy_ast.VyperNode) -> None:
     """
-    Type-check the size expression of a type annotation the way the value
-    of an integer constant is checked. Constant folding works on unbounded
-    integers, so the folded size alone can hide an overflow in an
-    intermediate value (e.g. `(1 << 256) >> 255`).
+    Type-check the size expression of a type annotation: it must type-check
+    as the value of an integer constant of some type. Constant folding works
+    on unbounded integers, so the folded size alone can hide an overflow in
+    an intermediate value (e.g. `(1 << 256) >> 255`).
     """
     from vyper.semantics.analysis.local import ExprVisitor
     from vyper.semantics.analysis.utils import get_possible_types_from_node
 
-    # the widest type the expression can have; typed constants and
-    # builtins only have their own
-    typ = get_possible_types_from_node(node)[0]
-    ExprVisitor().visit(node, typ)
+    # typed constants and builtins have only their own type; literals can
+    # have any integer type, e.g. `(1 - 2) + 3` checks as int256 only
+    errors = []
+    for typ in get_possible_types_from_node(node):
+        try:
+            ExprVisitor().visit(node, typ)
+            return
+        except VyperException as e:
+            errors.append(e)
+    raise errors[0]
