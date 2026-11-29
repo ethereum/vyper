@@ -17,6 +17,13 @@ def write_gas_report(tmp_path, name, tests):
     return path
 
 
+def success(gas):
+    return {"gas": gas, "status": "Success"}
+
+
+FAILURE = {"gas": None, "status": "Failure"}
+
+
 def test_generate_report_puts_gas_deltas_before_test_names(tmp_path):
     compare_gas = load_compare_gas()
     long_test = "test_very_long_name_" * 8
@@ -24,26 +31,35 @@ def test_generate_report_puts_gas_deltas_before_test_names(tmp_path):
         tmp_path,
         "base.json",
         {
-            long_test: {"gas": 100, "status": "Success"},
-            "test_saves_gas": {"gas": 200, "status": "Success"},
-            "test_unchanged": {"gas": 10, "status": "Success"},
+            long_test: {
+                "legacy": {"O2": success(300), "Os": success(310)},
+                "venom": {"O2": success(100), "O3": success(90), "Os": success(110)},
+            },
+            "test_unchanged": {"legacy": {"O2": success(10)}, "venom": {"O2": success(10)}},
         },
     )
     head_path = write_gas_report(
         tmp_path,
         "head.json",
         {
-            long_test: {"gas": 125, "status": "Success"},
-            "test_saves_gas": {"gas": 150, "status": "Success"},
-            "test_unchanged": {"gas": 10, "status": "Success"},
+            long_test: {
+                "legacy": {"O2": success(300), "Os": success(310)},
+                "venom": {"O2": success(125), "O3": success(90), "Os": success(99)},
+            },
+            "test_unchanged": {"legacy": {"O2": success(10)}, "venom": {"O2": success(10)}},
         },
     )
 
     report = compare_gas.generate_report(base_path, head_path)
 
-    assert "| Delta | Delta % | Base Gas | Head Gas | Test |" in report
-    assert f"| 🔴+25 | +25.00% | **100** | **125** | {long_test} |" in report
-    assert "| 🟢-50 | -25.00% | **200** | **150** | test_saves_gas |" in report
+    assert "| legacy-O2 | legacy-Os | -O2 | -O3 | -Os | Test |" in report
+    assert (
+        "| **300** | **310** | **125** (🔴+25, +25.00%) | **90** | **99** (🟢-11, -10.00%) "
+        f"| {long_test} |"
+    ) in report
+    assert "test_unchanged" not in report
+    assert "| Regressions (gas up) | 0 | 0 | 1 | 0 | 0 |" in report
+    assert "| Improvements (gas down) | 0 | 0 | 0 | 0 | 1 |" in report
 
 
 def test_generate_report_keeps_status_rows_in_compact_column_order(tmp_path):
@@ -52,26 +68,29 @@ def test_generate_report_keeps_status_rows_in_compact_column_order(tmp_path):
         tmp_path,
         "base.json",
         {
-            "test_deleted": {"gas": 100, "status": "Success"},
-            "test_broke": {"gas": 50, "status": "Success"},
-            "test_fixed": {"gas": None, "status": "Failure"},
+            "test_deleted": {"venom": {"O2": success(100)}},
+            "test_broke": {"venom": {"O2": success(50)}},
+            "test_fixed": {"venom": {"O2": FAILURE}},
+            "test_new_level": {"venom": {"O2": success(20)}},
         },
     )
     head_path = write_gas_report(
         tmp_path,
         "head.json",
         {
-            "test_new": {"gas": 10, "status": "Success"},
-            "test_new_failing": {"gas": None, "status": "Failure"},
-            "test_broke": {"gas": None, "status": "Failure"},
-            "test_fixed": {"gas": 40, "status": "Success"},
+            "test_new": {"venom": {"O2": success(10)}},
+            "test_new_failing": {"venom": {"O2": FAILURE}},
+            "test_broke": {"venom": {"O2": FAILURE}},
+            "test_fixed": {"venom": {"O2": success(40)}},
+            "test_new_level": {"venom": {"O2": success(20), "O3": success(30)}},
         },
     )
 
     report = compare_gas.generate_report(base_path, head_path)
 
-    assert "| deleted | - | **100** | - | test_deleted |" in report
-    assert "| failing (Failure) | - | **50** | 💥 | test_broke |" in report
-    assert "| fixed | - | ❌ | 🔧 **40** | test_fixed |" in report
-    assert "| new | - | - | ➕ **10** | test_new |" in report
-    assert "| new failing (Failure) | - | - | 💥 | test_new_failing |" in report
+    assert "| - | - | 🗑️ | - | - | test_deleted |" in report
+    assert "| - | - | 💥 | - | - | test_broke |" in report
+    assert "| - | - | 🔧 **40** | - | - | test_fixed |" in report
+    assert "| - | - | ➕ **10** | - | - | test_new |" in report
+    assert "| - | - | 💥 | - | - | test_new_failing |" in report
+    assert "| - | - | **20** | ➕ **30** | - | test_new_level |" in report
