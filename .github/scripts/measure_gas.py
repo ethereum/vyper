@@ -47,7 +47,7 @@ def extract_gas(kind):
     return None
 
 
-def run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir):
+def run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir, include_fuzz):
     # snekmate's tests compile through lib/utils/compile.py, which runs `vyper`
     # from PATH and takes only experimental_codegen from the foundry profile,
     # so the optimization level is injected by a wrapper placed first on PATH
@@ -65,22 +65,18 @@ def run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir):
     # gas across runs, otherwise the diff drowns in fuzzer-input noise
     env["FOUNDRY_FUZZ_SEED"] = "0x1"
     env["FOUNDRY_INVARIANT_SEED"] = "0x1"
-    # --force clears cache/out: forge keys its build cache on source hash, not
-    # on the vyper version, so back-to-back runs against different vyper installs
-    # would otherwise reuse the first run's bytecode for unchanged .vy sources
-    proc = subprocess.run(
-        ["forge", "test", "--force", "--json"],
-        cwd=snekmate_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    cmd = ["forge", "test", "--json"]
+    if include_fuzz:
+        # --force clears the fuzz/invariant failures forge persists in its cache;
+        # later runs would replay them, shifting the fuzz gas they report
+        cmd.append("--force")
+    proc = subprocess.run(cmd, cwd=snekmate_dir, env=env, capture_output=True, text=True)
     return proc
 
 
 def measure(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir, include_fuzz):
     """Run the test suite with given settings. Returns its tests and metadata."""
-    proc = run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir)
+    proc = run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir, include_fuzz)
 
     try:
         data = json.loads(proc.stdout)
