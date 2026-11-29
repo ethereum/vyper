@@ -1,6 +1,7 @@
 import enum
 import io
 import re
+import types
 from collections import defaultdict
 from tokenize import COMMENT, NAME, OP, STRING, TokenError, TokenInfo, tokenize, untokenize
 from typing import Optional
@@ -14,6 +15,7 @@ from vyper.compiler.settings import OptimizationLevel, Settings
 # evm-version pragma
 from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import PragmaException, SyntaxException, VersionException
+from vyper.warnings import MalformedPragma, vyper_warn
 
 
 def validate_version_pragma(version_str: str, location: tuple[str, int, int]) -> None:
@@ -243,8 +245,9 @@ class PreParser:
     # Reformatted python source string.
     reformatted_code: str
 
-    def __init__(self, is_interface):
+    def __init__(self, is_interface, resolved_path=None):
         self._is_interface = is_interface
+        self._resolved_path = resolved_path
 
     def parse(self, code: str):
         """
@@ -321,6 +324,15 @@ class PreParser:
 
                 if contents.startswith("pragma "):
                     _parse_pragma(contents, settings, self._is_interface, code, start)
+                elif "pragma" in contents.lower():
+                    msg = f"comment `{string}` mentions `pragma` but was not parsed as a pragma"
+                    hint = "if this is meant to be a pragma, use `# pragma <directive>`"
+                    loc = types.SimpleNamespace(
+                        lineno=lineno, col_offset=col, full_source_code=code
+                    )
+                    warning = MalformedPragma(msg, loc, hint=hint)
+                    warning.resolved_path = self._resolved_path
+                    vyper_warn(warning)
 
             if typ == NAME and string in ("class", "yield"):
                 raise SyntaxException(

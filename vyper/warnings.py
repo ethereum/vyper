@@ -66,3 +66,11 @@ class Deprecation(VyperWarning):
     """
 
     pass
+
+
+class MalformedPragma(VyperWarning):
+    """
+    Warn about a comment that mentions `pragma` but is not parsed as one
+    """
+
+    pass

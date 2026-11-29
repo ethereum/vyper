@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from vyper.ast.pre_parser import PreParser, validate_version_pragma
 from vyper.compiler.phases import CompilerData
 from vyper.compiler.settings import OptimizationLevel, Settings
 from vyper.exceptions import PragmaException, VersionException
+from vyper.warnings import MalformedPragma
 
 SRC_LINE = (1, 0)  # Dummy source line
 COMPILER_VERSION = "0.1.1"
@@ -304,3 +306,66 @@ def bar():
     assert annotation.lineno == 2
     assert annotation.col_offset == 0
     assert annotation.full_source_code == lib
+
+
+malformed_pragmas = [
+    "# Pragma nonreentrancy on",
+    "# PRAGMA nonreentrancy on",
+    "#pragma\tnonreentrancy on",
+    "# \u200bpragma nonreentrancy on",
+    "## pragma nonreentrancy on",
+    "# -pragma nonreentrancy on",
+    "# pragma",
+    "#pragma:nonreentrancy on",
+    "x: uint256  # Pragma nonreentrancy on",
+    "# TODO: migrate to pragma nonreentrancy on",
+]
+
+
+@pytest.mark.parametrize("line", malformed_pragmas)
+def test_malformed_pragma_warns(line):
+    pre_parser = PreParser(is_interface=False)
+    with pytest.warns(MalformedPragma, match="was not parsed as a pragma") as record:
+        pre_parser.parse(f"\n{line}\n")
+    assert len(record) == 1
+    assert record[0].message.annotations[0].lineno == 2
+    assert pre_parser.settings.nonreentrancy_by_default is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "# pragma nonreentrancy on",
+        "#pragma optimize gas",
+        "# a regular comment",
+        '"""\npragma nonreentrancy on\n"""',
+    ],
+)
+def test_no_malformed_pragma_warning(code):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        PreParser(is_interface=False).parse(code)
+
+
+def test_malformed_pragma_warns_on_compile():
+    code = """
+# Pragma nonreentrancy on
+
+interface Foo:
+    def bar(): nonpayable
+
+x: uint256
+
+@external
+def f(a: address):
+    self.x = 1
+    extcall Foo(a).bar()
+    """
+    with pytest.warns(MalformedPragma, match="comment `# Pragma nonreentrancy on`"):
+        compile_code(code)
+
+
+def test_malformed_pragma_warning_names_file(make_input_bundle):
+    input_bundle = make_input_bundle({"lib.vy": "\n# Pragma nonreentrancy on\n"})
+    with pytest.warns(MalformedPragma, match='lib.vy:2", line 2:0'):
+        compile_code("import lib", input_bundle=input_bundle)

@@ -74,7 +74,7 @@ def _parse_to_ast(
     list
         Untyped, unoptimized Vyper AST nodes.
     """
-    pre_parser = PreParser(is_interface)
+    pre_parser = PreParser(is_interface, resolved_path)
     pre_parser.parse(vyper_source)
 
     try:
