@@ -70,6 +70,11 @@ def run_forge(snekmate_dir, opt_level, experimental, vyper_path, wrapper_dir, in
         # --force clears the fuzz/invariant failures forge persists in its cache;
         # later runs would replay them, shifting the fuzz gas they report
         cmd.append("--force")
+    else:
+        # fuzz/invariant results are dropped (see is_fuzz), so generate no cases
+        # for them; forge still reports each of these tests with its kind
+        env["FOUNDRY_FUZZ_RUNS"] = "0"
+        env["FOUNDRY_INVARIANT_RUNS"] = "0"
     proc = subprocess.run(cmd, cwd=snekmate_dir, env=env, capture_output=True, text=True)
     return proc
 
