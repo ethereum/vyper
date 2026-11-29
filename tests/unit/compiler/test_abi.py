@@ -56,7 +56,20 @@ def foo(y: uint256) -> Bytes[100]:
 
     out = compile_code(code, output_formats=["method_identifiers"])
 
-    assert out["method_identifiers"] == {"foo(uint256)": "0x2fbebd38", "x()": "0xc55699c"}
+    assert out["method_identifiers"] == {"foo(uint256)": "0x2fbebd38", "x()": "0x0c55699c"}
+
+
+def test_method_identifiers_leading_zeros():
+    # keccak256("wycpnbqcyf()")[:4] == 0x00000000
+    code = """
+@external
+def wycpnbqcyf():
+    pass
+    """
+
+    out = compile_code(code, output_formats=["method_identifiers"])
+
+    assert out["method_identifiers"] == {"wycpnbqcyf()": "0x00000000"}
 
 
 def test_decimal_abi():
@@ -71,7 +84,7 @@ def foo(s: decimal) -> decimal:
 
     out = compile_code(code, output_formats=["method_identifiers", "abi"])
 
-    assert out["method_identifiers"] == {"foo(int168)": "0x929893b6", "x()": "0xc55699c"}
+    assert out["method_identifiers"] == {"foo(int168)": "0x929893b6", "x()": "0x0c55699c"}
 
     expected_abi = [
         {
