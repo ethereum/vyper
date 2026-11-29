@@ -210,7 +210,7 @@ def _check_fixed_arity(caller: IRFunction, inst: IRInstruction, errors: list[Ven
 class LogArityError(OpcodeArityError):
     message: str = (
         "log must have a literal topic count in 0..4 followed by exactly "
-        "that many topics, a size and an offset"
+        "that many topics, a size and an offset, and no output"
     )
 
 
@@ -223,6 +223,7 @@ def _check_log_arity(caller: IRFunction, inst: IRInstruction, errors: list[Venom
         not isinstance(topic_count, IRLiteral)
         or not 0 <= topic_count.value <= 4
         or len(inst.operands) != topic_count.value + 3
+        or inst.num_outputs != 0
     ):
         errors.append(LogArityError(caller, inst))
 
