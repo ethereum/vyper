@@ -364,6 +364,21 @@ def get_rows() -> DynArray[DynArray[DynArray[uint256, 2], 3], 2]:
     assert c.get_rows() == [[[3], [3, 5], [5]]]
 
 
+def test_nested_dynarray_immutable_extend_over_capacity(get_contract, tx_failed):
+    # the capacity check fires for a receiver in the immutables buffer too,
+    # failing the deployment
+    code = """
+my_list: immutable(DynArray[DynArray[uint256, 4], 3])
+
+@deploy
+def __init__(a: uint256):
+    self.my_list = [[a]]
+    self.my_list[0].extend([a, a, a, a])  # 1 + 4 exceeds the row capacity
+    """
+    with tx_failed():
+        get_contract(code, 3)
+
+
 @pytest.mark.parametrize("n", range(5))
 def test_internal_function_with_immutables(get_contract, n):
     code = """

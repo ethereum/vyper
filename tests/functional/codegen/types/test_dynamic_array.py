@@ -1720,6 +1720,48 @@ def foo() -> DynArray[uint256, 5]:
     assert c.foo() == [1, 2, 3]
 
 
+def test_extend_storage_src_memory_dst(get_contract):
+    # storage source into a memory receiver: the src is read out of storage
+    # (and re-laid out for wider elements) before the memory copy
+    code = """
+a: DynArray[uint256, 5]
+w: DynArray[Bytes[2], 2]
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.a = [2, 3]
+    ys: DynArray[uint256, 5] = [1]
+    ys.extend(self.a)
+    return ys
+
+@external
+def widen() -> DynArray[Bytes[64], 3]:
+    self.w = [b"a", b"b"]
+    ys: DynArray[Bytes[64], 3] = []
+    ys.extend(self.w)
+    return ys
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+    assert c.widen() == [b"a", b"b"]
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_transient_src_memory_dst(get_contract):
+    code = """
+t: transient(DynArray[uint256, 5])
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.t = [2, 3]
+    ys: DynArray[uint256, 5] = [1]
+    ys.extend(self.t)
+    return ys
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+
+
 def test_extend_nested_empty_literal_over_capacity(get_contract, tx_failed):
     # the source length is not part of extend's static contract, even when
     # the element types are only known from the dst (`Never` in the
@@ -1853,6 +1895,30 @@ def bar():
         c.bar()
 
 
+def test_extend_sibling_row(get_contract):
+    # src and receiver are distinct rows of the same array: a partial
+    # overlap (same base, disjoint offsets), the case the conservative
+    # staging guard exists for. the src row must stay intact.
+    code = """
+rows: DynArray[DynArray[uint256, 3], 3]
+
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    self.rows = [[1], [2, 3]]
+    self.rows[0].extend(self.rows[1])
+    return self.rows
+
+@external
+def bar() -> DynArray[DynArray[uint256, 3], 3]:
+    rows: DynArray[DynArray[uint256, 3], 3] = [[1], [2, 3]]
+    rows[0].extend(rows[1])
+    return rows
+    """
+    c = get_contract(code)
+    assert c.foo() == [[1, 2, 3], [2, 3]]
+    assert c.bar() == [[1, 2, 3], [2, 3]]
+
+
 def test_extend_mapping_and_struct_receivers(get_contract):
     code = """
 struct Row:
@@ -1892,6 +1958,30 @@ def bar():
     """
     c = get_contract(code)
     assert c.foo() == [1, 2]
+    with tx_failed():
+        c.bar()
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_nested_transient_receiver(get_contract, tx_failed):
+    # receiver inside a transient DynArray: word-scaled slot arithmetic with
+    # tstore, the transient analogue of test_extend_nested_storage_receiver
+    code = """
+rows: transient(DynArray[DynArray[uint256, 3], 3])
+
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6])
+    return self.rows
+
+@external
+def bar():
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6, 9])  # 1 + 3 exceeds the row capacity
+    """
+    c = get_contract(code)
+    assert c.foo() == [[1], [2, 5, 6]]
     with tx_failed():
         c.bar()
 
@@ -2116,6 +2206,64 @@ def go(x: address) -> DynArray[DynArray[uint256, 2], 3]:
     eq_c = get_contract(eq_caller_code, input_bundle=input_bundle)
     # 1 + 2 fits the capacity of 3 exactly
     assert eq_c.go(impl_c.address) == [[9], [1, 2], [3]]
+
+
+def test_extend_deep_wildcard_return_runtime(make_input_bundle, get_contract, tx_failed):
+    # wildcards at both levels: the candidate has no concrete length at the
+    # top level, so the fallback specializes the whole return against the
+    # dst type (borrowing the dst capacity at both levels, unlike the
+    # element-wildcard case above, which keeps the declared outer bound).
+    # a callee return longer than the dst at either level reverts at decode.
+    ifoo_code = """
+@view
+def bar() -> DynArray[DynArray[uint256, ...], ...]:
+    ...
+"""
+
+    impl = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 2], 2]:
+    return [[1, 2], [3]]
+"""
+
+    impl_long_outer = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 2], 4]:
+    return [[1], [2], [3], [4]]
+"""
+
+    impl_long_inner = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 3], 2]:
+    return [[1, 2, 3]]
+"""
+
+    caller_code = """
+import foo as Foo
+
+@external
+def go(x: address) -> DynArray[DynArray[uint256, 2], 3]:
+    dst: DynArray[DynArray[uint256, 2], 3] = [[9]]
+    dst.extend(staticcall Foo(x).bar())
+    return dst
+"""
+
+    input_bundle = make_input_bundle({"foo.vyi": ifoo_code})
+    impl_c = get_contract(impl, input_bundle=input_bundle)
+    long_outer_c = get_contract(impl_long_outer, input_bundle=input_bundle)
+    long_inner_c = get_contract(impl_long_inner, input_bundle=input_bundle)
+    c = get_contract(caller_code, input_bundle=input_bundle)
+
+    assert c.go(impl_c.address) == [[9], [1, 2], [3]]
+    with tx_failed():
+        # 4 elements exceed the dst capacity of 3: decode clamp
+        c.go(long_outer_c.address)
+    with tx_failed():
+        # inner array longer than the dst element capacity: decode clamp
+        c.go(long_inner_c.address)
 
 
 # `extend` accepts a DynArray of any length, so long as the value type is
