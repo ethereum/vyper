@@ -42,14 +42,23 @@ def boo() -> uint256:
         ("len([x, 5, y])", 3),
         ("len(LIST) + 40", 42),
         ("1 if len(LIST) == 2 else 0", 1),
+        ("len(BYTES_LIST)", 3),
+        ('len([b"a", b"bc"])', 2),
+        ("len(FOO.xs)", 2),
+        ("len(Foo(xs=[x, y]).xs)", 2),
     ],
 )
 def test_len_of_list_literal_or_constant(get_contract, expr, expected):
     code = f"""
+struct Foo:
+    xs: DynArray[uint256, 3]
+
 LIST: constant(DynArray[uint256, 3]) = [1, 2]
 PUBLIC_LIST: public(constant(DynArray[uint256, 3])) = [1, 2]
 LIST_ALIAS: constant(DynArray[uint256, 3]) = LIST
 NESTED: constant(DynArray[DynArray[uint256, 3], 3]) = [[1], [1, 2, 3]]
+BYTES_LIST: constant(DynArray[Bytes[3], 3]) = [b"a", b"bc", b"def"]
+FOO: constant(Foo) = Foo(xs=[1, 2])
 
 @external
 def foo(x: uint256, y: uint256) -> uint256:
