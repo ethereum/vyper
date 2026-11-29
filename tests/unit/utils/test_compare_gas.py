@@ -94,3 +94,23 @@ def test_generate_report_keeps_status_rows_in_compact_column_order(tmp_path):
     assert "| - | - | ➕ **10** | - | - | test_new |" in report
     assert "| - | - | 💥 | - | - | test_new_failing |" in report
     assert "| - | - | **20** | ➕ **30** | - | test_new_level |" in report
+
+
+def test_generate_report_fits_in_a_comment(tmp_path):
+    compare_gas = load_compare_gas()
+    names = [f"test_{i:04d}_" + "long_name_" * 10 for i in range(1000)]
+    base = {name: {"venom": {"O2": success(1000)}} for name in names}
+    head = {name: {"venom": {"O2": success(1001 + i)}} for i, name in enumerate(names)}
+    base["test_broke"] = {"venom": {"O2": success(50)}}
+    head["test_broke"] = {"venom": {"O2": FAILURE}}
+    base_path = write_gas_report(tmp_path, "base.json", base)
+    head_path = write_gas_report(tmp_path, "head.json", head)
+
+    report = compare_gas.generate_report(base_path, head_path)
+
+    assert len(report) < 65536
+    assert "| - | - | 💥 | - | - | test_broke |" in report
+    assert names[-1] in report
+    assert names[0] not in report
+    assert "more changed tests not shown." in report
+    assert "- Changed: 1001" in report

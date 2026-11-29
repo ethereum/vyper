@@ -7,6 +7,9 @@ import sys
 LEGACY_OPTS = ["O2", "Os"]
 VENOM_OPTS = ["O2", "O3", "Os"]
 
+# GitHub rejects comments over 65536 characters
+MAX_TABLE_CHARS = 50000
+
 SUMMARY_ROWS = [
     ("regression", "Regressions (gas up)"),
     ("improvement", "Improvements (gas down)"),
@@ -90,20 +93,34 @@ def generate_report(base_path, head_path):
             if kind == "unchanged":
                 continue
             has_change = True
-            max_pct = max(max_pct, abs(pct))
+            if kind in ("regression", "improvement"):
+                max_pct = max(max_pct, abs(pct))
+            else:
+                # status changes sort to top
+                max_pct = float("inf")
             changes[kind][i].append((test, delta, pct))
         if has_change:
             rows.append((f"| {' | '.join(cells)} | {test} |", max_pct))
 
     rows.sort(key=lambda r: r[1], reverse=True)
 
+    shown = []
+    table_chars = 0
+    for row, _ in rows:
+        table_chars += len(row) + 1
+        if table_chars > MAX_TABLE_CHARS:
+            break
+        shown.append(row)
+
     header = "| " + " | ".join(hdrs) + " | Test |"
     sep = "|" + "---|" * (len(hdrs) + 1)
 
     if rows:
-        body = "## Gas Changes\n\n" + header + "\n" + sep + "\n" + "\n".join(r[0] for r in rows)
+        body = "## Gas Changes\n\n" + header + "\n" + sep + "\n" + "\n".join(shown)
     else:
         body = "## Gas Changes\n\nNo changes detected."
+    if len(shown) < len(rows):
+        body += f"\n\n{len(rows) - len(shown)} more changed tests not shown."
 
     total = len(set(base.keys()) | set(head.keys()))
     changed = len(rows)
