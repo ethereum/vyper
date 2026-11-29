@@ -361,7 +361,7 @@ def f(a: address):
     self.x = 1
     extcall Foo(a).bar()
     """
-    with pytest.warns(MalformedPragma, match="comment `# Pragma nonreentrancy on`"):
+    with pytest.warns(MalformedPragma, match="2 # Pragma nonreentrancy on"):
         compile_code(code)
 
 

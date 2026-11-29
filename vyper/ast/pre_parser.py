@@ -325,7 +325,7 @@ class PreParser:
                 if contents.startswith("pragma "):
                     _parse_pragma(contents, settings, self._is_interface, code, start)
                 elif "pragma" in contents.lower():
-                    msg = f"comment `{string}` mentions `pragma` but was not parsed as a pragma"
+                    msg = "comment mentions `pragma` but was not parsed as a pragma"
                     hint = "if this is meant to be a pragma, use `# pragma <directive>`"
                     loc = types.SimpleNamespace(
                         lineno=lineno, col_offset=col, full_source_code=code
