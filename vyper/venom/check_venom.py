@@ -1,4 +1,5 @@
 from vyper.exceptions import CompilerPanic
+from vyper.utils import wrap256
 from vyper.venom.analysis import DFGAnalysis, IRAnalysesCache, VarDefinition
 from vyper.venom.basicblock import (
     RET_INSTRUCTIONS,
@@ -20,6 +21,7 @@ from vyper.venom.memory_location import (
     memory_read_ops,
     memory_write_ops,
 )
+from vyper.venom.passes.sccp.eval import ARITHMETIC_OPS, eval_arith
 
 # raw (pre-lowering) FMP opcodes; none of these may coexist with the
 # lowered convention or survive FmpLoweringPass
@@ -694,18 +696,44 @@ _CONST_EVAL_LIMIT = 2**16
 _MAX_EXECUTABLE_MEMORY = 2**32
 
 
-def _const_producer(
-    var: IRVariable, defs: dict[IRVariable, list[IRInstruction]]
-) -> IRInstruction | None:
-    # the single `assign`/`add` defining `var`, if any
-    if len(defs.get(var, [])) != 1:
+def _arity(opcode: str) -> int:
+    # operand count `eval_arith` expects for an ARITHMETIC_OPS opcode
+    if opcode in ("not", "iszero"):
+        return 1
+    if opcode in ("addmod", "mulmod"):
+        return 3
+    return 2
+
+
+def _is_foldable(inst: IRInstruction) -> bool:
+    # whether `inst` is an assign, an arithmetic op or a phi of the shape
+    # SCCP folds
+    if inst.opcode == "assign":
+        return len(inst.operands) == 1
+    if inst.opcode in ARITHMETIC_OPS:
+        return len(inst.operands) == _arity(inst.opcode)
+    if inst.opcode == "phi":
+        ops = inst.operands
+        return len(ops) % 2 == 0 and all(isinstance(label, IRLabel) for label in ops[0::2])
+    return False
+
+
+def _value_operands(inst: IRInstruction) -> list[IROperand]:
+    # a phi's incoming values, without their labels
+    if inst.opcode == "phi":
+        return inst.operands[1::2]
+    return inst.operands
+
+
+def _fold(inst: IRInstruction, vals: list[int]) -> int | None:
+    # the constant `inst` evaluates to, given its operands' values
+    if inst.opcode == "assign":
+        return vals[0]
+    if inst.opcode == "phi":
+        if len(vals) > 0 and all(v == vals[0] for v in vals):
+            return vals[0]
         return None
-    producer = defs[var][0]
-    if producer.opcode == "assign" and len(producer.operands) == 1:
-        return producer
-    if producer.opcode == "add" and len(producer.operands) == 2:
-        return producer
-    return None
+    return eval_arith(inst.opcode, [IRLiteral(v) for v in vals])
 
 
 def _resolve_const(
@@ -714,17 +742,24 @@ def _resolve_const(
     memo: dict[IRVariable, int | None] | None = None,
 ) -> int | None:
     """
-    Evaluate a constant through single-definition `assign` chains
-    (SingleUseExpansion turns literal operands into assigned variables)
-    and `add`s of constants (O1 does not fold the pointer arithmetic that
-    ConcretizeMemLocPass leaves, e.g. `%p = add %base, 64`).
+    Evaluate a constant through `assign`s (SingleUseExpansion turns
+    literal operands into assigned variables), arithmetic of constants with
+    SCCP's own evaluator (e.g. the `%p = add %base, 64` that
+    ConcretizeMemLocPass leaves, which O1 does not fold), and phis whose
+    incoming values agree. A variable with several definitions (input
+    before MakeSSA) is a constant when all of them agree. Literals are
+    read mod 2**256, so a negative literal is `2**256 - n`.
+
+    This folds what SCCP folds on the input, except that it does not prune
+    edges that a constant branch never takes, and it compares literals as
+    uint256 words (`-1` and `not 0` agree here but not in SCCP's lattice).
 
     Iterative so a long acyclic chain neither hits a depth cap nor the
     recursion limit; a variable reached again while it is still being
     evaluated is on a cycle and is not a constant.
     """
     if isinstance(op, IRLiteral):
-        return op.value
+        return wrap256(op.value)
     if not isinstance(op, IRVariable):
         return None
     if memo is None:
@@ -741,12 +776,17 @@ def _resolve_const(
         steps += 1
         if steps > _CONST_EVAL_LIMIT:
             return None
-        producer = _const_producer(var, defs)
-        if producer is None:
+        producers = defs.get(var, [])
+        if len(producers) == 0 or not all(_is_foldable(p) for p in producers):
             memo[var] = None
             stack.pop()
             continue
-        pending = [o for o in producer.operands if isinstance(o, IRVariable) and o not in memo]
+        pending = [
+            o
+            for p in producers
+            for o in _value_operands(p)
+            if isinstance(o, IRVariable) and o not in memo
+        ]
         if len(pending) > 0:
             if var in in_progress:
                 # reached again before its operands resolved: a cycle
@@ -758,20 +798,24 @@ def _resolve_const(
             continue
         in_progress.discard(var)
         stack.pop()
-        vals: list[int | None] = []
-        for o in producer.operands:
-            if isinstance(o, IRLiteral):
-                vals.append(o.value)
-            elif isinstance(o, IRVariable):
-                vals.append(memo[o])
+        results: list[int | None] = []
+        for p in producers:
+            vals: list[int] = []
+            for o in _value_operands(p):
+                if isinstance(o, IRLiteral):
+                    vals.append(wrap256(o.value))
+                elif isinstance(o, IRVariable) and (val := memo[o]) is not None:
+                    vals.append(val)
+                else:
+                    break
+            if len(vals) < len(_value_operands(p)):
+                results.append(None)
             else:
-                vals.append(None)
-        if any(v is None for v in vals):
-            memo[var] = None
-        elif producer.opcode == "assign":
-            memo[var] = vals[0]
+                results.append(_fold(p, vals))
+        if results[0] is not None and all(r == results[0] for r in results):
+            memo[var] = results[0]
         else:
-            memo[var] = sum(v for v in vals if v is not None) % 2**256
+            memo[var] = None
     return memo[op]
 
 

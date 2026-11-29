@@ -6,14 +6,18 @@ from tests.venom_utils import stack_spilling_inf_source
 from vyper.compiler import compile_code
 from vyper.compiler.settings import OptimizationLevel, Settings, VenomOptimizationFlags
 from vyper.venom import run_passes_on
+from vyper.venom.analysis import IRAnalysesCache
+from vyper.venom.basicblock import IRLiteral
 from vyper.venom.check_venom import (
     EomFrameError,
     InitialFmpBoundError,
     StaticFrameError,
     check_venom_ctx,
+    find_calling_convention_errors,
     find_semantic_errors,
 )
 from vyper.venom.parser import parse_venom
+from vyper.venom.passes import SCCP
 
 
 def _frame_errors(ctx) -> list[StaticFrameError]:
@@ -335,3 +339,135 @@ def test_constant_cycle_not_resolved():
     }
     """)
     assert _frame_errors(ctx) == []
+
+
+_FOLDED_ADDRESS_SRC = """
+function main [fmp_lowered, eom=96] {
+  main:
+    %p = EXPR
+    %x = calldataload 0
+    mstore %p, %x
+    %init = initial_fmp BOUND
+    %base, %ptr = bump 32, %init
+    mstore %base, 7
+    return %base, 32
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "mul 2, 32",
+        "sub 96, 32",  # operand order
+        "shl 6, 1",  # shift amount first
+        "sdiv -128, -2",  # signed
+    ],
+)
+def test_initial_fmp_bound_covers_sccp_folded_address(expr):
+    # the check runs before the pipeline, and SCCP folds `%p` to 64, where
+    # `bump` hands out its first allocation for a bound of 64
+    src = _FOLDED_ADDRESS_SRC.replace("EXPR", expr)
+    ctx = parse_venom(src.replace("BOUND", "64"))
+    fn = ctx.entry_function
+    SCCP(IRAnalysesCache(fn), fn).run_pass()
+    assert fn.entry.instructions[2].operands[1] == IRLiteral(64)
+
+    assert _frame_errors(parse_venom(src.replace("BOUND", "96"))) == []
+
+    errors = _frame_errors(parse_venom(src.replace("BOUND", "64")))
+    assert len(errors) == 1
+    assert isinstance(errors[0], InitialFmpBoundError)
+    assert "accessed up to 96" in str(errors[0])
+
+
+_PHI_ADDRESS_SRC = """
+function main [fmp_lowered, eom=EOM] {
+  main:
+    %c = calldataload 0
+    jnz %c, @a, @b
+  a:
+    %x = 64
+    jmp @join
+  b:
+    %y = Y
+    jmp @join
+  join:
+    %p = phi @a, %x, @b, %y
+    mstore %p, %c
+    stop
+}
+"""
+
+
+def test_eom_covers_phi_of_equal_constants():
+    # SCCP folds a phi whose incoming values are the same constant
+    src = _PHI_ADDRESS_SRC.replace("Y", "mul 2, 32")
+    assert _frame_errors(parse_venom(src.replace("EOM", "96"))) == []
+
+    errors = _frame_errors(parse_venom(src.replace("EOM", "95")))
+    assert len(errors) == 1 and isinstance(errors[0], EomFrameError)
+    assert "accessed up to 96" in str(errors[0])
+
+
+_MULTI_DEF_SRC = """
+function main [fmp_lowered, eom=EOM] {
+  main:
+    %c = calldataload 0
+    jnz %c, @a, @b
+  a:
+    %p = 64
+    jmp @join
+  b:
+    %p = Y
+    jmp @join
+  join:
+    mstore %p, %c
+    stop
+}
+"""
+
+
+def test_eom_covers_agreeing_definitions():
+    # before MakeSSA a variable can have several definitions; MakeSSA
+    # joins them in a phi, which SCCP folds when they agree
+    src = _MULTI_DEF_SRC.replace("Y", "mul 2, 32")
+    assert _frame_errors(parse_venom(src.replace("EOM", "96"))) == []
+
+    errors = _frame_errors(parse_venom(src.replace("EOM", "95")))
+    assert len(errors) == 1 and isinstance(errors[0], EomFrameError)
+    assert "accessed up to 96" in str(errors[0])
+
+
+@pytest.mark.parametrize("ofst,op", [(-1, "mstore %p, 1"), (-32, "calldatacopy %p, 0, 64")])
+def test_negative_address_wraps(ofst, op):
+    # a negative literal is the uint256 `2**256 - n`: the access runs out
+    # of gas before touching memory, so it does not bound the frame
+    ctx = parse_venom(f"""
+    function main [fmp_lowered, eom=0] {{
+      main:
+        %p = {ofst}
+        {op}
+        stop
+    }}
+    """)
+    assert _frame_errors(ctx) == []
+
+
+@pytest.mark.parametrize(
+    "expr",
+    ["add 64", "addmod 1, 2", "iszero 0, 64", "add 32, 32, 999", "phi 64, 64", "phi @main, 64, 64"],
+)
+def test_malformed_producer_not_resolved(expr):
+    # a producer with the wrong shape is not folded, and the check does not
+    # crash on it (`run_passes_on` runs this check without the others)
+    ctx = parse_venom(f"""
+    function main [fmp_lowered, eom=0] {{
+      main:
+        %p = {expr}
+        mstore %p, 1
+        stop
+    }}
+    """)
+    errors = find_calling_convention_errors(ctx)
+    assert not any(isinstance(e, StaticFrameError) for e in errors)
