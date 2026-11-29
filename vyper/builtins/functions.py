@@ -494,6 +494,8 @@ class Len(BuiltinFunctionT):
         arg = Expr(node.args[0], context).ir_node
         if arg.value == "~calldata":
             return IRnode.from_list(["calldatasize"], typ=UINT256_T)
+        if arg.value == "multi":
+            arg = ensure_in_memory(arg, context)
         return get_bytearray_length(arg)
 
 
