@@ -252,6 +252,83 @@ def test_assert_false_in_other_djmp_target(asserter):
     _check_pre_post(code, code, hevm=False)
 
 
+@pytest.mark.parametrize("asserter", ("assert", "assert_unreachable"))
+def test_assert_false_in_ret_target(asserter):
+    """
+    A `ret` to a label of the same function executes that block,
+    so a failing assert in it is a compile time error
+    """
+    code = f"""
+    main:
+        %1 = source
+        jnz %1, @then, @else
+    then:
+        ret @join
+    else:
+        ret @join
+    join:
+        {asserter} 0
+        stop
+    """
+
+    with pytest.raises(StaticAssertionException):
+        _check_pre_post(code, code, hevm=False)
+
+
+def test_fold_in_ret_target():
+    """
+    Constants are folded in a block entered through a `ret` to a
+    label of the same function
+    """
+    pre = """
+    main:
+        %1 = 1
+        ret @next
+    next:
+        %2 = add %1, 2
+        sink %2
+    """
+
+    post = """
+    main:
+        %1 = 1
+        ret @next
+    next:
+        %2 = add 1, 2
+        sink 3
+    """
+
+    _check_pre_post(pre, post, hevm=False)
+
+
+def test_phi_with_ret_predecessor():
+    """
+    A phi merges the value coming from a predecessor that ends in
+    a `ret` to the phi's block with the values of the other
+    predecessors
+    """
+    code = """
+    main:
+        %cond = source
+        jnz %cond, @then, @else
+    then:
+        %1 = 1
+        jmp @join
+    else:
+        %2 = 2
+        ret @join
+    join:
+        %3 = phi @then, %1, @else, %2
+        sink %3
+    """
+
+    passes = _check_pre_post(code, code, hevm=False)
+    sccp = passes[0]
+    assert isinstance(sccp, SCCP)
+
+    assert sccp.lattice[IRVariable("%3")] == LatticeEnum.BOTTOM
+
+
 def test_cont_jump_case():
     """
     Test of jnz removal which eliminates the basic block

@@ -218,6 +218,11 @@ class SCCP(IRPass):
                 assert isinstance(lat, IRLabel)  # sanity
                 target = self.fn.get_basic_block(lat.name)
                 self.work_list.append(FlowWorkItem(inst.parent, target))
+        elif inst.is_bb_terminator:
+            # any other terminator jumps to its label operands, if it
+            # has any (e.g. `ret @label`)
+            for out_bb in self.cfg.cfg_out(inst.parent):
+                self.work_list.append(FlowWorkItem(inst.parent, out_bb))
         elif opcode in ARITHMETIC_OPS:
             self._eval(inst)
         else:
