@@ -9,6 +9,7 @@ from vyper.exceptions import (
     EventDeclarationException,
     FlagDeclarationException,
     InstantiationException,
+    InvalidType,
     NamespaceCollision,
     StructureException,
     UnfoldableNode,
@@ -582,6 +583,10 @@ class StructT(_UserType):
                 )
 
             member_type = type_from_annotation(node.annotation)
+            if member_type.has_wildcard:
+                raise InvalidType(
+                    "Wildcard length is not allowed in struct members", node.annotation
+                )
             if not is_runtime_sizable_type(member_type):
                 raise StructureException(
                     "Struct members cannot contain unbounded sequence types "

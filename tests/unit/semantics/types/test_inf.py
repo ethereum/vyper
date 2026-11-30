@@ -187,6 +187,7 @@ def test_wildcard_rejected_outside_interface(build_node):
         "DynArray[Bytes[...], 5]",
         "DynArray[Bytes[...], ...]",
         "DynArray[DynArray[uint256, ...], 5]",
+        "DynArray[uint256, ...][2]",
         "(uint256, Bytes[...])",
     ],
 )
@@ -201,18 +202,7 @@ struct S:
     with pytest.raises(InvalidType) as e:
         compiler.compile_code("import IW", input_bundle=input_bundle)
     assert e.value.message == "Wildcard length is not allowed in struct members"
-    assert e.value.annotations[0].node_source_code == "..."
-
-
-def test_module_struct_rejects_wildcard_member():
-    code = """
-struct S:
-    xs: Bytes[...]
-    """
-    with pytest.raises(InvalidType) as e:
-        compiler.compile_code(code)
-    assert e.value.message == "Wildcard length is not allowed in struct members"
-    assert e.value.annotations[0].node_source_code == "..."
+    assert e.value.annotations[0].node_source_code == member_type
 
 
 def test_interface_wildcard_of_struct_allowed(make_input_bundle):
