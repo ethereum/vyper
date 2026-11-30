@@ -136,7 +136,6 @@ error Failed:
 
 counter: uint256
 messages: DynArray[String[20], 1]
-transient_messages: transient(DynArray[String[20], 1])
 
 @internal
 def _bump() -> String[20]:
@@ -151,7 +150,7 @@ def _bump() -> String[20]:
         "assert x, Failed(reason=extcall I(target).get_msg())",
         "raise Failed(reason=self._bump())",
         "raise self.messages.pop()",
-        "assert x, self.transient_messages.pop()",
+        "assert x, self.messages.pop()",
         "raise Failed(reason=self.messages.pop())",
     ]
     for body in bodies:
@@ -159,6 +158,30 @@ def _bump() -> String[20]:
 {preamble}
 @external
 def foo(x: bool, target: address):
+    {body}
+        """
+        assert_compile_failed(lambda code=code: get_contract(code), StateAccessViolation)
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_reason_transient_mutation_is_rejected(get_contract, assert_compile_failed):
+    # same as above, for a member call that mutates a transient variable
+    preamble = """
+error Failed:
+    reason: String[20]
+
+messages: transient(DynArray[String[20], 1])
+    """
+    bodies = [
+        "raise self.messages.pop()",
+        "assert x, self.messages.pop()",
+        "raise Failed(reason=self.messages.pop())",
+    ]
+    for body in bodies:
+        code = f"""
+{preamble}
+@external
+def foo(x: bool):
     {body}
         """
         assert_compile_failed(lambda code=code: get_contract(code), StateAccessViolation)
