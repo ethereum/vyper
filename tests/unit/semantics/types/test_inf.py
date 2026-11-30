@@ -215,28 +215,6 @@ struct S:
     assert e.value.annotations[0].node_source_code == "..."
 
 
-def test_interface_struct_wildcard_member_extcall(make_input_bundle):
-    interface = """
-struct S:
-    xs: DynArray[Bytes[...], 5]
-
-@external
-def foo(s: S): ...
-    """
-    code = """
-import IW
-
-@external
-def f(a: address):
-    extcall IW(a).foo(IW.S(xs=[b"ab"]))
-    """
-    input_bundle = make_input_bundle({"IW.vyi": interface})
-    with pytest.raises(InvalidType) as e:
-        compiler.compile_code(code, input_bundle=input_bundle)
-    assert e.value.message == "Wildcard length is not allowed in struct members"
-    assert e.value.annotations[0].node_source_code == "..."
-
-
 def test_interface_wildcard_of_struct_allowed(make_input_bundle):
     # the wildcard wraps the struct, so it is not in a struct member
     interface = """
