@@ -6,6 +6,7 @@ from vyper.venom import run_passes_on
 from vyper.venom.check_venom import (
     BasicBlockNotTerminated,
     LogArityError,
+    OpcodeArityError,
     UnsupportedInstruction,
     VarNotDefined,
     find_semantic_errors,
@@ -38,7 +39,7 @@ def test_venom_parser_not_terminated():
     bb2:
         stop
     bb3:
-        calldataload 10, 20, 30
+        sstore 10, 20
     """
 
     ctx = parse_from_basic_block(code)
@@ -274,3 +275,57 @@ def test_venom_log_malformed(log_inst):
     errors = excinfo.value.exceptions
     assert len(errors) == 1
     assert isinstance(errors[0], LogArityError)
+
+
+# memory inspection and later passes read these opcodes' operands at fixed
+# positions, so a wrong operand count must be reported rather than crash
+@pytest.mark.parametrize(
+    "inst",
+    [
+        "%x = mload",
+        "mstore %a",
+        "mcopy %a, %a",
+        "calldatacopy %a, %a",
+        "codecopy %a, %a",
+        "returndatacopy %a, %a",
+        "extcodecopy %a, %a, %a",
+        "%x = call %a, %a, %a, %a, %a, %a",
+        "%x = delegatecall %a, %a, %a, %a, %a",
+        "%x = staticcall %a, %a, %a, %a, %a",
+        "%x = create %a, %a",
+        "%x = create2 %a, %a, %a",
+        "%x = sha3 %a",
+        "return %a",
+        "revert %a",
+        "%x = iload",
+        "istore %a",
+        "%x = dload",
+        "dloadbytes %a, %a",
+        "assert",
+        "assert_unreachable",
+        "mcopy %a, %a, %a, %a",  # too many operands
+        "%x = add %a",  # not a memory op, but crashes alias analysis
+        "%x = mstore %a, %a",  # mstore has no output
+        "add %a, %a",  # add has one output
+    ],
+)
+def test_venom_opcode_arity_mismatch(inst):
+    terminator = "" if inst.split()[0] in ("return", "revert") else "stop"
+    code = f"""
+    main:
+        %a = source
+        {inst}
+        {terminator}
+    """
+    ctx = parse_from_basic_block(code)
+    errors = find_semantic_errors(ctx)
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], OpcodeArityError)
+
+    flags = VenomOptimizationFlags(level=OptimizationLevel.default())
+    with pytest.raises(ExceptionGroup) as excinfo:
+        run_passes_on(ctx, flags)
+    errors = excinfo.value.exceptions
+    assert len(errors) == 1
+    assert isinstance(errors[0], OpcodeArityError)
