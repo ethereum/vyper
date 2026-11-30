@@ -1,6 +1,8 @@
 import pytest
 
 from tests.venom_utils import parse_from_basic_block
+from vyper.compiler.settings import OptimizationLevel, VenomOptimizationFlags
+from vyper.venom import run_passes_on
 from vyper.venom.check_venom import (
     BasicBlockNotTerminated,
     LogArityError,
@@ -251,6 +253,7 @@ def test_venom_log_arity_mismatch(n_topics, count):
     [
         "log %off, %sz, %t0, %c",  # non-literal count
         "log",
+        "log 0",  # count only, no size/offset
         "log %off, -1",  # negative count (2 operands == -1 + 3)
         "%x = log %off, %sz, 0",  # log has no output
     ],
@@ -260,5 +263,14 @@ def test_venom_log_malformed(log_inst):
     ctx = parse_from_basic_block(code)
     errors = find_semantic_errors(ctx)
 
+    assert len(errors) == 1
+    assert isinstance(errors[0], LogArityError)
+
+    # run_passes_on must report the arity error, not crash in memory
+    # inspection on a short operand list
+    flags = VenomOptimizationFlags(level=OptimizationLevel.default())
+    with pytest.raises(ExceptionGroup) as excinfo:
+        run_passes_on(ctx, flags)
+    errors = excinfo.value.exceptions
     assert len(errors) == 1
     assert isinstance(errors[0], LogArityError)
