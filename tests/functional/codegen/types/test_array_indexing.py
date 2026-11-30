@@ -3,7 +3,7 @@
 import pytest
 
 from vyper import compile_code
-from vyper.exceptions import InvalidOperation, StructureException, TypeCheckFailure
+from vyper.exceptions import CompilerPanic, InvalidOperation, StructureException, TypeCheckFailure
 
 _WRITE_MSG = "Index writes a variable that the indexed value reads"
 _CALL_MSG = "Index makes an external call, which may modify the indexed array"
@@ -311,8 +311,17 @@ def bar() -> uint256:
 _MEMBER_CALLS = ["append(5)", "pop()"]
 
 
-@pytest.mark.parametrize("call", _MEMBER_CALLS)
-def test_array_index_overlap_member_call_target(get_contract, call):
+@pytest.mark.parametrize(
+    "call,expected",
+    [("append(5)", [[[7, 5], [8]], [[9], [2]]]), ("pop()", [[[], [8]], [[9], [2]]])],
+)
+def test_array_index_overlap_member_call_target(
+    get_contract, request, experimental_codegen, call, expected
+):
+    # a precompile call can't modify `x`; legacy codegen still rejects any
+    # call in the index
+    if not experimental_codegen:
+        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="risky overlap"))
     code = f"""
 @external
 def foo() -> DynArray[DynArray[DynArray[uint256, 3], 3], 3]:
@@ -320,10 +329,8 @@ def foo() -> DynArray[DynArray[DynArray[uint256, 3], 3], 3]:
     x[0][convert(sha256(convert(msg.sender, bytes32)), uint256) % 1].{call}
     return x
     """
-    with pytest.raises(StructureException) as e:
-        get_contract(code)
-    assert e.value.message == _CALL_MSG
-    assert e.value.hint == _HINT
+    c = get_contract(code)
+    assert c.foo() == expected
 
 
 @pytest.mark.parametrize("call", _MEMBER_CALLS)

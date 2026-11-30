@@ -222,8 +222,8 @@ def foo() -> uint256:
     # an external call can't modify a literal, a constant, environment
     # variables or a HashMap read after the index
     """
-interface T:
-    def f() -> uint256: view
+interface Target:
+    def f() -> uint256: nonpayable
 
 C: constant(uint256[2]) = [1, 2]
 m: HashMap[uint256, uint256]
@@ -234,9 +234,9 @@ def g() -> uint256[2]:
 
 @external
 def foo() -> uint256:
-    t: T = T(msg.sender)
-    x: uint256 = [1, 2][staticcall t.f()] + C[staticcall t.f()] + self.m[staticcall t.f()]
-    return x + self.g()[staticcall t.f()] + [block.number, 1][staticcall t.f()]
+    t: Target = Target(msg.sender)
+    x: uint256 = [1, 2][extcall t.f()] + C[extcall t.f()] + self.m[extcall t.f()]
+    return x + self.g()[extcall t.f()] + [block.number, 1][extcall t.f()]
     """,
 ]
 
@@ -441,22 +441,21 @@ def foo() -> uint256:
 @pytest.mark.parametrize(
     "expr",
     [
-        "self.d[staticcall T(msg.sender).f()]",
+        "self.d[extcall Target(msg.sender).f()]",
         "self.d[self.calls_out()]",
-        "self.d[convert(sha256(convert(msg.sender, bytes32)), uint256) % 4]",
         "self.d[convert(create_forwarder_to(msg.sender), uint256) % 4]",
     ],
 )
 def test_index_calling_out_rejected(expr):
     code = f"""
-interface T:
-    def f() -> uint256: view
+interface Target:
+    def f() -> uint256: nonpayable
 
 d: DynArray[uint256, 4]
 
 @internal
 def calls_out() -> uint256:
-    return staticcall T(msg.sender).f()
+    return extcall Target(msg.sender).f()
 
 @external
 def foo() -> uint256:
@@ -473,10 +472,10 @@ def foo() -> uint256:
     "hook_body,get_body,expr,msg",
     [
         # an override in the index
-        ("return staticcall T(msg.sender).f()", "return []", "self.d[self.hook()]", _CALL_MSG),
+        ("return extcall Target(msg.sender).f()", "return []", "self.d[self.hook()]", _CALL_MSG),
         ("lib.d = [7]\n    return 0", "return []", "self.d[self.hook()]", _WRITE_MSG),
         # an override in the base
-        ("return 0", "return lib.d", "self.get()[staticcall T(msg.sender).f()]", _CALL_MSG),
+        ("return 0", "return lib.d", "self.get()[extcall Target(msg.sender).f()]", _CALL_MSG),
         ("return 0", "return lib.d", "self.get()[self.d.pop()]", _WRITE_MSG),
     ],
 )
@@ -484,8 +483,8 @@ def test_index_through_abstract_override_rejected(
     make_input_bundle, hook_body, get_body, expr, msg
 ):
     lib = f"""
-interface T:
-    def f() -> uint256: view
+interface Target:
+    def f() -> uint256: nonpayable
 
 d: DynArray[uint256, 4]
 
@@ -503,8 +502,8 @@ import lib
 
 initializes: lib
 
-interface T:
-    def f() -> uint256: view
+interface Target:
+    def f() -> uint256: nonpayable
 
 @override(lib)
 def hook() -> uint256:

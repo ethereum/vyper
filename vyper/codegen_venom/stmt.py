@@ -20,7 +20,7 @@ from vyper.codegen_venom.abi import (
 )
 from vyper.codegen_venom.arithmetic import apply_binop
 from vyper.exceptions import CodegenPanic, CompilerPanic, TypeCheckFailure, tag_exceptions
-from vyper.semantics.analysis.local import get_referenced_variables
+from vyper.semantics.analysis.local import contains_writeable_call
 from vyper.semantics.analysis.utils import get_expr_writes
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import (
@@ -32,7 +32,7 @@ from vyper.semantics.types import (
     is_unbounded_sequence_type,
     type_contains_unbounded_sequence,
 )
-from vyper.semantics.types.function import ContractFunctionT, StateMutability
+from vyper.semantics.types.function import ContractFunctionT
 from vyper.semantics.types.subscriptable import DArrayT, SArrayT, TupleT
 from vyper.semantics.types.user import ErrorT, EventT, StructT
 from vyper.utils import method_id_int
@@ -46,47 +46,14 @@ from .eval_order import (
     expression_can_mutate_memory_or_storage,
     later_expressions_can_mutate_memory_or_storage,
 )
-from .expr import Expr, is_unbounded_array_element, is_unbounded_struct_member
+from .expr import (
+    Expr,
+    get_referenced_variables,
+    is_unbounded_array_element,
+    is_unbounded_struct_member,
+)
 from .packed_return import pack_value_with_payloads
 from .value import VyperValue
-
-
-def _contains_writeable_call(node: vy_ast.VyperNode) -> bool:
-    if _emits_writeable_call(node):
-        return True
-
-    functions = set()
-    for func_t in _called_internal_functions(node):
-        functions.add(func_t)
-        functions.update(func_t.reachable_internal_functions)
-    return any(_emits_writeable_call(func_t.decl_node) for func_t in functions)
-
-
-def _called_internal_functions(node: vy_ast.VyperNode) -> set:
-    ret = set()
-    for call in node.get_descendants(vy_ast.Call, include_self=True):
-        func_t = call.func._metadata.get("type")
-        if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
-            ret.add(func_t.get_concrete_override())
-    return ret
-
-
-def _emits_writeable_call(node: vy_ast.VyperNode) -> bool:
-    # Delayed import avoids a cycle through the builtin registry.
-    from vyper.builtins.functions import RawCall, Send, _CreateBase
-
-    if node.get_descendants(vy_ast.ExtCall, include_self=True):
-        return True
-
-    for call in node.get_descendants(vy_ast.Call, include_self=True):
-        func_t = call.func._metadata.get("type")
-        if isinstance(func_t, RawCall):
-            if func_t.get_mutability_at_call_site(call) > StateMutability.VIEW:
-                return True
-        elif isinstance(func_t, (Send, _CreateBase)):
-            return True
-
-    return False
 
 
 class Stmt:
@@ -387,7 +354,7 @@ class Stmt:
             if var.typ._is_prim_word:
                 continue
             if var in rhs_writes or (
-                var.is_state_variable() and _contains_writeable_call(right_node)
+                var.is_state_variable() and contains_writeable_call(right_node)
             ):
                 # NOTE: should this be unreachable maybe it should be concrete error
                 # since it is exercised in

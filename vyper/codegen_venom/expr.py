@@ -92,6 +92,19 @@ class _CallKwargs:
 ENVIRONMENT_VARIABLES = {"block", "msg", "tx", "chain"}
 
 
+def get_referenced_variables(node: vy_ast.VyperNode) -> set:
+    """Return variables read while evaluating an expression."""
+    if isinstance(node, vy_ast.ExprNode):
+        # Ignore reads which were folded away at compile time.
+        node = node.reduced()
+    ret: set = set()
+    if isinstance(node, vy_ast.ExprNode) and node._expr_info is not None:
+        ret.update(access.variable for access in node._expr_info._reads)
+    for child in node._children:
+        ret |= get_referenced_variables(child)
+    return ret
+
+
 def _subscript_read_write_overlap(base_node: vy_ast.ExprNode, index_node: vy_ast.ExprNode) -> bool:
     # The base is evaluated before the index. Detect an index expression
     # which can mutate variables used to derive that base.
@@ -991,9 +1004,8 @@ class Expr:
         assert isinstance(node, vy_ast.Subscript)
         base_typ = node.value._metadata["type"]
 
-        # Sanity check: semantic analysis rejects these.
-        if _subscript_read_write_overlap(node.value, node.slice):
-            raise CompilerPanic("risky overlap")
+        # semantic analysis rejects these
+        assert not _subscript_read_write_overlap(node.value, node.slice)
 
         base_vv = Expr(node.value, self.ctx, as_ptr=self.as_ptr).lower()
         index = Expr(node.slice, self.ctx).lower_value()
