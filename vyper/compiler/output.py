@@ -492,14 +492,16 @@ EIP170_CONTRACT_SIZE_LIMIT: int = 2**14 + 2**13
 
 
 def build_bytecode_runtime_output(compiler_data: CompilerData) -> str:
-    compiled_bytecode_runtime_length = len(compiler_data.bytecode_runtime)
-    # NOTE: we should actually add the size of the immutables section to this.
-    if compiled_bytecode_runtime_length > EIP170_CONTRACT_SIZE_LIMIT:
+    # the deployed code is the runtime bytecode with the immutables
+    # section appended to it, so both count towards the EIP-170 limit.
+    module_t = compiler_data.compilation_target._metadata["type"]
+    deployed_length = len(compiler_data.bytecode_runtime) + module_t.immutable_section_bytes
+    if deployed_length > EIP170_CONTRACT_SIZE_LIMIT:
         vyper_warn(
             ContractSizeLimit(
                 f"Length of compiled bytecode is bigger than Ethereum contract size limit "
                 "(see EIP-170: https://eips.ethereum.org/EIPS/eip-170): "
-                f"{compiled_bytecode_runtime_length}b > {EIP170_CONTRACT_SIZE_LIMIT}b"
+                f"{deployed_length}b > {EIP170_CONTRACT_SIZE_LIMIT}b"
             )
         )
     return f"0x{compiler_data.bytecode_runtime.hex()}"
