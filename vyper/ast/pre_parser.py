@@ -1,6 +1,7 @@
 import enum
 import io
 import re
+import types
 from collections import defaultdict
 from tokenize import COMMENT, NAME, OP, STRING, TokenError, TokenInfo, tokenize, untokenize
 from typing import Optional
@@ -324,9 +325,11 @@ class PreParser:
                     _parse_pragma(contents, settings, self._is_interface, code, start)
 
                 elif "pragma" in contents.casefold():
-                    # using SyntaxException as a hack to be able to pass a non-node location
                     msg = "comment contains `pragma`, but is not a valid pragma"
-                    vyper_warn(SyntaxException(msg, code, *start))  # type: ignore[arg-type]
+                    loc = types.SimpleNamespace(
+                        lineno=lineno, col_offset=col, full_source_code=code
+                    )  # TODO: Create an actual object for this
+                    vyper_warn(msg, loc)
 
             if typ == NAME and string in ("class", "yield"):
                 raise SyntaxException(
