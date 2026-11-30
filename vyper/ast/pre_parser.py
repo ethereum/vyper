@@ -14,6 +14,7 @@ from vyper.compiler.settings import OptimizationLevel, Settings
 # evm-version pragma
 from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import PragmaException, SyntaxException, VersionException
+from vyper.warnings import vyper_warn
 
 
 def validate_version_pragma(version_str: str, location: tuple[str, int, int]) -> None:
@@ -319,8 +320,13 @@ class PreParser:
                     validate_version_pragma(compiler_version, (code, *start))
                     settings.compiler_version = compiler_version
 
-                if contents.startswith("pragma "):
+                elif contents.startswith("pragma "):
                     _parse_pragma(contents, settings, self._is_interface, code, start)
+
+                elif "pragma" in contents.casefold():
+                    # using SyntaxException as a hack to be able to pass a non-node location
+                    msg = "comment contains `pragma`, but is not a valid pragma"
+                    vyper_warn(SyntaxException(msg, code, *start))  # type: ignore[arg-type]
 
             if typ == NAME and string in ("class", "yield"):
                 raise SyntaxException(
