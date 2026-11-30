@@ -127,6 +127,42 @@ pragma_examples = [
         Settings(optimize=OptimizationLevel.CODESIZE),
         None,
     ),
+    # variations of the above with varying whitespace
+    (
+        """
+    # pragma optimize codesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
+    (
+        """
+    #\tpragma optimize codesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
+    (
+        """
+    #  pragma optimize codesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
+    (
+        """
+    #\t \tpragma optimize codesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
+    (
+        """
+    #pragma optimize \tcodesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
     (
         """
     #pragma optimize none
@@ -233,6 +269,10 @@ def test_parse_venom_pragma(code):
 
 
 invalid_pragmas = [
+    # reentrancy does not exist, should be nonreentrancy
+    """
+# pragma reentrancy on
+    """
     # evm-versionnn
     """
 # pragma evm-versionnn cancun
