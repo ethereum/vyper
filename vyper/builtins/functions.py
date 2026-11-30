@@ -2415,8 +2415,8 @@ class ABIEncode(BuiltinFunctionT):
         if method_id is not None:
             maxlen += 4
 
-        buf_t = BytesT(maxlen)
-        assert self.fetch_call_return(expr).length == maxlen
+        buf_t = self.fetch_call_return(expr)
+        assert buf_t.length >= maxlen
         buf = context.new_internal_variable(buf_t)
 
         ret = ["seq"]

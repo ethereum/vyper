@@ -444,3 +444,40 @@ def foo() -> Bytes[32]:
     """
     with pytest.raises(StructureException, match="abi_encode expects at least one argument"):
         compile_code(code)
+
+
+def test_abi_encode_folded_expression(get_contract):
+    code = """
+X: constant(String[100]) = ""
+Y: constant(Bytes[100]) = b"abc"
+
+@external
+def foo() -> Bytes[196]:
+    return abi_encode("" if True else X)
+
+@external
+def bar() -> Bytes[192]:
+    return abi_encode(X)
+
+@external
+def baz() -> Bytes[160]:
+    return abi_encode("" if True else X, ensure_tuple=False)
+
+@external
+def with_method_id() -> Bytes[196]:
+    return abi_encode(b"" if True else Y, method_id=0xdeadbeef)
+
+@external
+def roundtrip() -> String[100]:
+    return abi_decode(abi_encode("" if True else X), String[100])
+    """
+    c = get_contract(code)
+    expected_tuple = b"\x00" * 31 + b"\x20" + b"\x00" * 32
+    expected_raw = b"\x00" * 32
+    method_id = 0xDEADBEEF.to_bytes(4, "big")
+
+    assert c.foo() == expected_tuple
+    assert c.bar() == expected_tuple
+    assert c.baz() == expected_raw
+    assert c.with_method_id() == method_id + expected_tuple
+    assert c.roundtrip() == ""
