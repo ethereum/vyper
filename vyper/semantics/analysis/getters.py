@@ -31,9 +31,9 @@ def generate_public_variable_getters(vyper_module: vy_ast.Module) -> None:
         # constants just return a value
         if node.is_constant:
             return_expr = node.value
-            # the getter shares this node with the declaration, which has already
-            # typed it. typing it again here must give the declared type: on its
-            # own, the literal `[1, 2]` would be typed as a static array.
+            # this node is shared with the declaration, keep its declared type.
+            # a list literal which is indexed is otherwise typed as a static
+            # array, which would also affect the other uses of the constant.
             return_expr._metadata["possible_types_from_node"] = [node._metadata["type"]]
         else:
             # the base return statement is an `Attribute` node, e.g.
