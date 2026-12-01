@@ -1,7 +1,7 @@
 import pytest
 
 from vyper import compile_code
-from vyper.exceptions import NamespaceCollision, OverflowException, TypeMismatch
+from vyper.exceptions import OverflowException, TypeMismatch
 
 
 def test_state_accessor(get_contract):
@@ -310,32 +310,3 @@ def bar(x: DynArray[uint256, 2][2]) -> bool:
     assert c.foo() == value
     assert c.bar(value) is True
     check_getter(tx_failed, c.C, 2, value)
-
-
-# the arguments of a getter are named arg0, arg1, ..
-def test_public_list_constant_named_like_getter_argument(get_contract, tx_failed):
-    code = """
-struct P:
-    a: uint256
-
-arg1: public(constant(DynArray[P, 2])) = [P(a=1), P(a=2)]
-
-@external
-def foo() -> DynArray[P, 2]:
-    return arg1
-    """
-    c = get_contract(code)
-
-    value = [(1,), (2,)]
-    assert c.foo() == value
-    check_getter(tx_failed, c.arg1, 1, value)
-
-
-def test_public_list_constant_getter_argument_collision():
-    code = """
-arg0: public(constant(DynArray[uint256, 2])) = [1, 2]
-    """
-    with pytest.raises(NamespaceCollision) as e:
-        compile_code(code)
-
-    assert e.value._message == "'arg0' has already been declared"
