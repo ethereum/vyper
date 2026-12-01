@@ -492,7 +492,8 @@ def _decode_dyn_array(
         if hi is not None:
             # hi bounds memory inputs and INF-bearing calldata (see
             # _getelemptr_abi): assert src_data <= elem_src_ptr <= hi.
-            # Unbounded calldata/code may alias earlier immutable data.
+            # Decodes without a bound (bounded calldata, constructor CODE)
+            # may alias earlier immutable data.
             below = b.lt(elem_src_ptr, src_data)
             b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
             if type_contains_unbounded_sequence(elem_typ):
