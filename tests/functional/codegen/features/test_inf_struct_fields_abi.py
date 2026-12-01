@@ -834,8 +834,9 @@ def test_dynarray_of_structs_offset_word_near_the_top(env, array_ingress, tx_fai
 
 def test_bounded_member_offset_wrapping_in_calldata(env, get_contract, tx_failed):
     # a calldata argument whose type contains an INF sequence is decoded
-    # against calldatasize(), so a bounded member's offset that wraps to just
-    # below the top of the address space reverts, like the INF member's would
+    # against calldatasize(), so a bounded member whose pointer lands just
+    # below 2**256 (the end of its length word wraps) reverts, like the INF
+    # member's would
     code = """
 struct S:
     a: String[INF]

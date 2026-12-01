@@ -283,8 +283,8 @@ def _getelemptr_abi(
             b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
             if type_contains_unbounded_sequence(member_typ):
                 # Defense in depth for the wrap-safe INF decode path (the
-                # duplicate is CSE'd). Bounded members rely on their clamps'
-                # payload checks alone, matching the legacy emission.
+                # duplicate is CSE'd). Bounded members rely on the check above
+                # and their clamps, matching the legacy emission.
                 ctx.assert_abi_head_word_in_bounds(actual_ptr, hi)
         return _make_ptr_value(actual_ptr, loc, member_typ)
     else:
@@ -490,8 +490,9 @@ def _decode_dyn_array(
         offset_val = b.load(static_loc, loc)
         elem_src_ptr = b.add(src_data, offset_val)
         if hi is not None:
-            # Only hi-bounded (MEMORY) decodes need the no-wrap guard (see
-            # _getelemptr_abi); calldata/code may alias earlier immutable data.
+            # hi bounds memory inputs and INF-bearing calldata (see
+            # _getelemptr_abi): assert src_data <= elem_src_ptr <= hi.
+            # Unbounded calldata/code may alias earlier immutable data.
             below = b.lt(elem_src_ptr, src_data)
             b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
             if type_contains_unbounded_sequence(elem_typ):

@@ -571,8 +571,8 @@ def _getelemptr_abi_helper(parent, member_t, ofst, hi=None):
                 # assert parent <= ptr <= hi: no arithmetic overflow, and an
                 # out-of-range offset reverts here instead of expanding memory
                 # on the member's first load
-                check = ["and", ["ge", ptr, parent], ["le", ptr, hi]]
-                ofst_ir = b1.resolve(["seq", ["assert", check], ptr])
+                bad = ["or", ["lt", ptr, parent], ["gt", ptr, hi]]
+                ofst_ir = b1.resolve(["seq", ["assert", ["iszero", bad]], ptr])
 
     return IRnode.from_list(
         ofst_ir,

@@ -1088,6 +1088,27 @@ def foo(a: address):
             c.foo(callee.address)
 
 
+def test_abi_decode_extcall_dynarray_element_far_head(env, tx_failed, get_contract):
+    # an element head of a returned DynArray of bytestrings points far past
+    # the returndata buffer, or just below 2**256 so that the end of the
+    # element's length word wraps. the decode must revert, not run out of gas
+    code = """
+interface A:
+    def bar() -> DynArray[Bytes[32], 2]: view
+
+@external
+def foo(a: address):
+    x: DynArray[Bytes[32], 2] = staticcall A(a).bar()
+    """
+    c = get_contract(code)
+    heads = [2**64] + [2**256 - distance for distance in range(32, 1024, 32)]
+    for head in heads:
+        payload = b"".join(w.to_bytes(32, "big") for w in (32, 1, head, 0, 0))
+        callee = deploy_raw_returner(env, payload)
+        with tx_failed():
+            c.foo(callee.address)
+
+
 def test_abi_decode_extcall_oob(tx_failed, get_contract):
     # the head returned from the extcall is 1 byte bigger than expected
     # thus we'll take the last 31 0-bytes from tuple[1] and the 1st byte from

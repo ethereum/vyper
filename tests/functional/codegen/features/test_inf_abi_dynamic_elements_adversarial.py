@@ -77,6 +77,10 @@ _MALFORMED_CASES = [
         [_word(3) + b"abc", b"abc"],
     ),
     ("head_far_past_payload", _body(1, [2**64], _word(1) + b"q".ljust(32, b"\0")), None),
+    # the element pointer lands just below 2**256 in calldata (the element
+    # heads start at calldata offset 4 + 32 + 32), so the end of its length
+    # word wraps
+    ("head_lands_just_below_top", _body(1, [2**256 - 32 - 68]), None),
     ("head_not_word_aligned", _body(1, [33], b"\0" + _word(4) + b"abcd" + bytes(27)), [b"abcd"]),
     # element count
     ("count_one_past_payload", _body(6, [128, 128, 128, 128, 0]), None),
