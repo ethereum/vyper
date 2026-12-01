@@ -348,7 +348,7 @@ def _dynarray_make_setter(dst, src, hi=None):
 
                 loop_body = make_setter(
                     get_element_ptr(dst, i, array_bounds_check=False),
-                    get_element_ptr(src, i, array_bounds_check=False),
+                    get_element_ptr(src, i, array_bounds_check=False, hi=hi),
                     hi=hi,
                 )
                 loop_body.annotation = f"{dst}[i] = {src}[i]"
@@ -551,7 +551,7 @@ def _mul(x, y):
 
 
 # Resolve pointer locations for ABI-encoded data
-def _getelemptr_abi_helper(parent, member_t, ofst):
+def _getelemptr_abi_helper(parent, member_t, ofst, hi=None):
     member_abi_t = member_t.abi_type
 
     # ABI encoding has length word and then pretends length is not there
@@ -566,8 +566,13 @@ def _getelemptr_abi_helper(parent, member_t, ofst):
         # double dereference, according to ABI spec
         ofst_ir = add_ofst(parent, unwrap_location(ofst_ir))
         if _dirty_read_risk(ofst_ir):
-            # check no arithmetic overflow
-            ofst_ir = ["seq", ["assert", ["ge", ofst_ir, parent]], ofst_ir]
+            assert hi is not None
+            with ofst_ir.cache_when_complex("abi_ptr") as (b1, ptr):
+                # assert parent <= ptr <= hi: no arithmetic overflow, and an
+                # out-of-range offset reverts here instead of expanding memory
+                # on the member's first load
+                check = ["and", ["ge", ptr, parent], ["le", ptr, hi]]
+                ofst_ir = b1.resolve(["seq", ["assert", check], ptr])
 
     return IRnode.from_list(
         ofst_ir,
@@ -617,7 +622,7 @@ def _get_element_ptr_tuplelike(parent, key, hi=None):
             member_abi_t = typ.member_types[attrs[i]].abi_type
             ofst += member_abi_t.embedded_static_size()
 
-        return _getelemptr_abi_helper(parent, member_t, ofst)
+        return _getelemptr_abi_helper(parent, member_t, ofst, hi)
 
     data_location = address_space_to_data_location(parent.location)
     for i in range(index):
@@ -634,7 +639,7 @@ def _get_element_ptr_tuplelike(parent, key, hi=None):
 
 
 # TODO simplify this code, especially the ABI decoding
-def _get_element_ptr_array(parent, key, array_bounds_check):
+def _get_element_ptr_array(parent, key, array_bounds_check, hi=None):
     assert is_array_like(parent.typ)
 
     if not is_integer_type(key.typ):  # pragma: nocover
@@ -680,7 +685,7 @@ def _get_element_ptr_array(parent, key, array_bounds_check):
 
         ofst = _mul(ix, member_abi_t.embedded_static_size())
 
-        return _getelemptr_abi_helper(parent, subtype, ofst)
+        return _getelemptr_abi_helper(parent, subtype, ofst, hi)
 
     data_location = address_space_to_data_location(parent.location)
     element_size = subtype.get_size_in(data_location)
@@ -709,18 +714,18 @@ def _get_element_ptr_mapping(parent, key):
 # Take a value representing a memory or storage location, and descend down to
 # an element or member variable
 # This is analogous (but not necessarily equivalent to) getelementptr in LLVM.
-def get_element_ptr(parent, key, array_bounds_check=True):
+def get_element_ptr(parent, key, array_bounds_check=True, hi=None):
     with parent.cache_when_complex("val") as (b, parent):
         typ = parent.typ
 
         if is_tuple_like(typ):
-            ret = _get_element_ptr_tuplelike(parent, key)
+            ret = _get_element_ptr_tuplelike(parent, key, hi)
 
         elif isinstance(typ, HashMapT):
             ret = _get_element_ptr_mapping(parent, key)
 
         elif is_array_like(typ):
-            ret = _get_element_ptr_array(parent, key, array_bounds_check)
+            ret = _get_element_ptr_array(parent, key, array_bounds_check, hi)
 
         else:  # pragma: nocover
             raise CompilerPanic(f"get_element_ptr cannot be called on {typ}")
@@ -1070,14 +1075,9 @@ def make_setter(left, right, hi=None):
     with right.cache_when_complex("c_right") as (b1, right):
         ret = ["seq"]
         if hi is not None:
-            static_size = right.typ.abi_type.static_size()
-            if right.typ.abi_type.is_dynamic():
-                # right may come from an out-of-range offset: item_end must
-                # not wrap. (a static type is never reached through an offset.)
-                ret.append(check_buffer_overflow_ir(right, static_size, hi))
-            else:
-                item_end = add_ofst(right, static_size)
-                ret.append(["assert", ["le", item_end, hi]])
+            item_end = add_ofst(right, right.typ.abi_type.static_size())
+            len_check = ["assert", ["le", item_end, hi]]
+            ret.append(len_check)
 
         ret.append(_complex_make_setter(left, right, hi=hi))
         return b1.resolve(IRnode.from_list(ret))
@@ -1186,7 +1186,7 @@ def _complex_make_setter(left, right, hi=None):
     with left.cache_when_complex("_L") as (b1, left), right.cache_when_complex("_R") as (b2, right):
         for k in keys:
             l_i = get_element_ptr(left, k, array_bounds_check=False)
-            r_i = get_element_ptr(right, k, array_bounds_check=False)
+            r_i = get_element_ptr(right, k, array_bounds_check=False, hi=hi)
             ret.append(make_setter(l_i, r_i, hi=hi))
 
         return b1.resolve(b2.resolve(IRnode.from_list(ret)))
@@ -1272,31 +1272,23 @@ def clamp_bytestring(ir_node, hi=None):
     if not is_bounded_length(t.maxlen):
         raise CodegenPanic("clamp_bytestring: unbounded bytestring type")
 
-    ret = ["seq"]
-
-    assert (hi is not None) == _dirty_read_risk(ir_node)
-    if hi is not None:
-        # check the length word is in the buffer before loading it, so an
-        # out-of-range offset reverts instead of expanding memory
-        ret.append(check_buffer_overflow_ir(ir_node, 32, hi))
-
     # check if byte array length is within type max
     with get_bytearray_length(ir_node).cache_when_complex("length") as (b1, length):
         len_check = ["assert", ["le", length, t.maxlen]]
 
+        assert (hi is not None) == _dirty_read_risk(ir_node)
         if hi is not None:
             assert t.maxlen < 2**64  # sanity check
 
-            # NOTE: this add does not risk arithmetic overflow because
-            # the length word is in bounds and length is bounded by maxlen
-            # (checked first).
+            # NOTE: `ir_node` is the buffer root or a pointer that
+            # _getelemptr_abi_helper bounded to [parent, hi], so the length
+            # load lands at most 32 bytes past `hi`. if this add wraps, the
+            # length exceeds maxlen and `len_check` reverts.
             item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
-            len_check = ["seq", len_check, ["assert", ["le", item_end, hi]]]
+            len_check = ["seq", ["assert", ["le", item_end, hi]], len_check]
 
-        ret.append(b1.resolve(len_check))
-
-    return IRnode.from_list(ret, error_msg=f"{ir_node.typ} bounds check")
+        return IRnode.from_list(b1.resolve(len_check), error_msg=f"{ir_node.typ} bounds check")
 
 
 def clamp_dyn_array(ir_node, hi=None):
@@ -1313,22 +1305,17 @@ def clamp_dyn_array(ir_node, hi=None):
     if hi is not None:
         assert t.count < 2**64  # sanity check
 
-        # NOTE: this add does not risk arithmetic overflow because
-        # the count word is in bounds and the payload size is bounded
-        # by count * elemsize (count is checked first).
+        # NOTE: `ir_node` is the buffer root or a pointer that
+        # _getelemptr_abi_helper bounded to [parent, hi], so the count load
+        # lands at most 32 bytes past `hi`. if this add wraps, the count
+        # exceeds t.count and `len_check` reverts.
         item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
         # if the subtype is dynamic, the length check is performed in
         # the recursion, UNLESS the count is zero. here we perform the
         # check all the time, but it could maybe be optimized out in the
         # make_setter loop (in the common case that runtime count > 0).
-        len_check = [
-            "seq",
-            # check the count word before loading it (see clamp_bytestring)
-            check_buffer_overflow_ir(ir_node, 32, hi),
-            len_check,
-            ["assert", ["le", item_end, hi]],
-        ]
+        len_check = ["seq", ["assert", ["le", item_end, hi]], len_check]
 
     return IRnode.from_list(len_check, error_msg=f"{ir_node.typ} bounds check")
 

@@ -1083,8 +1083,9 @@ def foo(a: address):
     c = get_contract(code)
     for distance in range(32, 1024, 32):
         payload = (2**256 - distance).to_bytes(32, "big") + b"\0" * 192
+        callee = deploy_raw_returner(env, payload)
         with tx_failed():
-            c.foo(deploy_raw_returner(env, payload).address)
+            c.foo(callee.address)
 
 
 def test_abi_decode_extcall_oob(tx_failed, get_contract):

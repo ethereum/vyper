@@ -169,8 +169,8 @@ def test_malformed_input_same_outcome_on_every_ingress_path(
 
 def test_malformed_input_rejection_is_a_plain_revert(env, ingress):
     # Every rejected case reverts (no out-of-gas) on every path, a head offset
-    # far past the payload included: its length word is checked against the
-    # payload end before it is read.
+    # far past the payload included: the element pointer is checked against
+    # the end of the input before its length word is read.
     for _name, body, expected in _MALFORMED_CASES:
         if expected is not None:
             continue
@@ -180,8 +180,8 @@ def test_malformed_input_rejection_is_a_plain_revert(env, ingress):
 
 
 def test_far_head_offset_reverts_on_bounded_decoder(env, ingress):
-    # The bounded decoder checks the element length word before reading it
-    # too: a head offset far past the payload reverts, not out-of-gas.
+    # The bounded decoder checks the element pointer against the end of the
+    # input too: a head offset far past the payload reverts, not out-of-gas.
     body = _body(1, [2**64], _word(1) + b"q".ljust(32, b"\0"))
     with pytest.raises(ExecutionReverted):
         _run_ingress_bounded(env, ingress, "abi_decode", body)

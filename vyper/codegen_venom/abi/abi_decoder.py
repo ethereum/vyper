@@ -158,33 +158,39 @@ def clamp_bytestring(
     Port of clamp_bytestring() from vyper/codegen_legacy/core.py.
 
     Checks:
-    1. If hi is provided: the length word is in bounds, before it is loaded
-    2. length <= maxlen
-    3. If hi is provided: item_end <= hi (prevents buffer overrun)
+    1. length <= maxlen
+    2. If hi is provided: item_end <= hi (prevents buffer overrun)
     """
     b = ctx.builder
     assert src.location is not None, "src must have a location for bytestring clamping"
 
-    # Check the length word before reading it: an out-of-range offset must
-    # revert, not expand memory (and run out of gas) on the load.
+    if not is_unbounded_bytestring_type(typ):
+        # Bounded types keep the legacy emission: length is capped by a small
+        # compile-time literal before the payload comparison. In a memory
+        # source, src is the buffer root or a pointer that _getelemptr_abi /
+        # _decode_dyn_array bounded to [parent, hi], so the length load lands
+        # at most 32 bytes past hi and item_end cannot wrap.
+        length = b.load(src.operand, src.location)  # Length word at start
+        b.assert_(b.iszero(b.gt(length, IRLiteral(typ.maxlen))))
+        if hi is not None:
+            # Check item_end <= hi
+            # item_end = src + 32 + length
+            item_end = b.add(src.operand, IRLiteral(32))
+            item_end = b.add(item_end, length)
+            b.assert_(b.iszero(b.gt(item_end, hi)))
+        return
+
+    # INF bytestrings have no type cap, so the attacker-controlled length can
+    # make item_end wrap: the payload bounds must be wrap-safe, and the length
+    # word itself must be proven readable before it is loaded.
     data_start = None
     if hi is not None:
         data_start = ctx.assert_abi_length_word_in_bounds(src.operand, hi)
 
     length = b.load(src.operand, src.location)  # Length word at start
 
-    if is_unbounded_bytestring_type(typ):
-        # INF bytestrings have no type cap, so the attacker-controlled length
-        # can make the payload end wrap: the payload bounds must be wrap-safe.
-        if hi is not None:
-            ctx.assert_abi_bytes_payload_in_bounds(src.operand, length, hi, data_start=data_start)
-        return
-
-    b.assert_(b.iszero(b.gt(length, IRLiteral(typ.maxlen))))
-    if hi is not None and data_start is not None:
-        # data_start <= hi and length <= maxlen, so this add cannot wrap
-        item_end = b.add(data_start, length)
-        b.assert_(b.iszero(b.gt(item_end, hi)))
+    if hi is not None:
+        ctx.assert_abi_bytes_payload_in_bounds(src.operand, length, hi, data_start=data_start)
 
 
 def clamp_dyn_array(
@@ -196,37 +202,45 @@ def clamp_dyn_array(
     Port of clamp_dyn_array() from vyper/codegen_legacy/core.py.
 
     Checks:
-    1. If hi is provided: the count word is in bounds, before it is loaded
-    2. count <= max_count
-    3. If hi is provided: payload_end <= hi (prevents buffer overrun)
+    1. count <= max_count
+    2. If hi is provided: payload_end <= hi (prevents buffer overrun)
     """
     b = ctx.builder
     assert src.location is not None, "src must have a location for dyn_array clamping"
 
-    # Check the count word before reading it: an out-of-range offset must
-    # revert, not expand memory (and run out of gas) on the load.
+    if not is_unbounded_dynarray_type(typ):
+        # Bounded types keep the legacy emission: count is capped by a small
+        # compile-time literal before the payload comparison, so the payload
+        # size cannot overflow. In a memory source, src is the buffer root or
+        # a pointer that _getelemptr_abi / _decode_dyn_array bounded to
+        # [parent, hi], so the count load lands at most 32 bytes past hi and
+        # item_end cannot wrap.
+        count = b.load(src.operand, src.location)  # Count word at start
+        b.assert_(b.iszero(b.gt(count, IRLiteral(typ.count))))
+        if hi is not None:
+            # Check payload_end <= hi
+            # payload_end = src + 32 + count * elem_static_size
+            elem_static_size = typ.value_type.abi_type.embedded_static_size()
+            payload_size = b.mul(count, IRLiteral(elem_static_size))
+            payload_size = b.add(payload_size, IRLiteral(32))
+            item_end = b.add(src.operand, payload_size)
+            b.assert_(b.iszero(b.gt(item_end, hi)))
+        return
+
+    # INF dynarrays have no count cap, so the payload-size multiply and the
+    # end-of-payload comparison must be wrap-safe, and the count word must be
+    # proven readable before it is loaded.
     data_start = None
     if hi is not None:
         data_start = ctx.assert_abi_length_word_in_bounds(src.operand, hi)
 
     count = b.load(src.operand, src.location)  # Count word at start
 
-    elem_static_size = typ.value_type.abi_type.embedded_static_size()
-    if is_unbounded_dynarray_type(typ):
-        # INF dynarrays have no count cap, so the payload-size multiply and
-        # the end-of-payload comparison must be wrap-safe.
-        if hi is not None:
-            ctx.assert_abi_dynarray_payload_in_bounds(
-                src.operand, count, elem_static_size, hi, data_start=data_start
-            )
-        return
-
-    b.assert_(b.iszero(b.gt(count, IRLiteral(typ.count))))
-    if hi is not None and data_start is not None:
-        # data_start <= hi and count is capped, so this cannot wrap
-        payload_size = b.mul(count, IRLiteral(elem_static_size))
-        item_end = b.add(data_start, payload_size)
-        b.assert_(b.iszero(b.gt(item_end, hi)))
+    if hi is not None:
+        elem_static_size = typ.value_type.abi_type.embedded_static_size()
+        ctx.assert_abi_dynarray_payload_in_bounds(
+            src.operand, count, elem_static_size, hi, data_start=data_start
+        )
 
 
 def _getelemptr_abi(
@@ -259,15 +273,18 @@ def _getelemptr_abi(
         offset_val = b.load(static_loc, loc)
         actual_ptr = b.add(parent.operand, offset_val)
         if hi is not None:
-            # `hi` bounds memory inputs and INF-bearing calldata. Check the
-            # offset addition before comparing against that bound. Bounded
+            # `hi` bounds memory inputs and INF-bearing calldata. Bounded
             # calldata and constructor CODE keep legacy leniency when no bound
             # is supplied; out-of-range loads/copies there are zero-filled.
-            # assert actual_ptr >= parent
-            b.assert_(b.iszero(b.lt(actual_ptr, parent.operand)))
+            # assert parent <= actual_ptr <= hi: no wrap in the offset
+            # addition, and an out-of-range offset reverts here instead of
+            # expanding memory on the member's first load
+            below = b.lt(actual_ptr, parent.operand)
+            b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
             if type_contains_unbounded_sequence(member_typ):
                 # Defense in depth for the wrap-safe INF decode path (the
-                # duplicate is CSE'd).
+                # duplicate is CSE'd). Bounded members rely on their clamps'
+                # payload checks alone, matching the legacy emission.
                 ctx.assert_abi_head_word_in_bounds(actual_ptr, hi)
         return _make_ptr_value(actual_ptr, loc, member_typ)
     else:
@@ -475,9 +492,12 @@ def _decode_dyn_array(
         if hi is not None:
             # Only hi-bounded (MEMORY) decodes need the no-wrap guard (see
             # _getelemptr_abi); calldata/code may alias earlier immutable data.
-            b.assert_(b.iszero(b.lt(elem_src_ptr, src_data)))
+            below = b.lt(elem_src_ptr, src_data)
+            b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
             if type_contains_unbounded_sequence(elem_typ):
-                # INF elements only (see _getelemptr_abi).
+                # INF elements only, by design (see _getelemptr_abi). Bounded
+                # elements rely on the [src_data, hi] check above and their
+                # clamps.
                 ctx.assert_abi_head_word_in_bounds(elem_src_ptr, hi)
     else:
         elem_src_ptr = b.add(src_data, b.mul(i, IRLiteral(elem_static_size)))
@@ -528,9 +548,11 @@ def _decode_complex(
         static_size = typ.abi_type.static_size()
         item_end = b.add(src.operand, IRLiteral(static_size))
         item_in_bounds = b.iszero(b.gt(item_end, hi))
-        if typ.abi_type.is_dynamic():
-            # src may come from an out-of-range offset: item_end must not
-            # wrap. (A static type is never reached through an offset.)
+        if type_contains_unbounded_sequence(typ):
+            # Keep the INF static footprint check wrap-safe; for bounded
+            # types static_size is a small literal and, in a memory source,
+            # src is the buffer root or a pointer already bounded by hi, so
+            # item_end cannot wrap.
             no_item_end_wrap = b.iszero(b.lt(item_end, src.operand))
             item_in_bounds = b.and_(no_item_end_wrap, item_in_bounds)
         b.assert_(item_in_bounds)

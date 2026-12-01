@@ -821,12 +821,40 @@ def test_malformed_dynarray_of_structs_offset_same_outcome_on_every_wrapped_path
 @pytest.mark.parametrize("bound", _ARRAY_BOUNDS)
 def test_dynarray_of_structs_offset_word_near_the_top(env, array_ingress, tx_failed, bound):
     # the offset points 27 bytes below the top of the address space. In
-    # memory that is below the payload; calldata args start at 4, so there
-    # the pointer is past the end of calldata. Every path checks the length
-    # word against the end of its input before reading it, and rejects it.
+    # memory that is below the payload, which every path rejects. Calldata
+    # args start at 4, so for the bounded array the pointer is past the end of
+    # calldata, where reads are zero: the bounded decoder accepts an empty
+    # array there, as it does for `DynArray[uint256, 3]`; the unbounded
+    # decoder's wrap checks reject it.
     payload = word(2**256 - 31) + _MALFORMED_ARRAY_CASES[0][1]
     for path in _INGRESS_PATHS[:-1]:
-        _check_array_ingress(env, array_ingress[bound], tx_failed, path, payload, None)
+        expected = [0] if bound != "INF" and path == "calldata" else None
+        _check_array_ingress(env, array_ingress[bound], tx_failed, path, payload, expected)
+
+
+def test_bounded_member_offset_wrapping_in_calldata(env, get_contract, tx_failed):
+    # a calldata argument whose type contains an INF sequence is decoded
+    # against calldatasize(), so a bounded member's offset that wraps to just
+    # below the top of the address space reverts, like the INF member's would
+    code = """
+struct S:
+    a: String[INF]
+    b: String[32]
+
+@external
+def f(s: S) -> String[32]:
+    return s.b
+    """
+    c = get_contract(code)
+    selector = method_id("f((string,string))")
+    # `s` starts after the selector and its head word, at calldata offset 36
+    s = word(64) + word(96) + word(0) + word(1) + b"x".ljust(32, b"\0")
+    ret = env.message_call(c.address, data=selector + word(32) + s)
+    assert abi_decode("(string)", ret) == ("x",)
+
+    wrapping = word(64) + word(2**256 - 32 - 36) + word(0)
+    with tx_failed():
+        env.message_call(c.address, data=selector + word(32) + wrapping)
 
 
 @pytest.mark.parametrize("bound", _ARRAY_BOUNDS)
