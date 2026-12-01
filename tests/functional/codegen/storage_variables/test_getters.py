@@ -1,7 +1,7 @@
 import pytest
 
 from vyper import compile_code
-from vyper.exceptions import OverflowException, TypeMismatch
+from vyper.exceptions import NamespaceCollision, OverflowException, TypeMismatch
 
 
 def test_state_accessor(get_contract):
@@ -133,3 +133,209 @@ def foo():
     """
     with pytest.raises(expected_error):
         compile_code(code)
+
+
+STRUCT = """
+struct P:
+    a: uint256
+"""
+
+# type, number of getter arguments, value as vyper source, value. some list in
+# each of the literals could also be typed as a static array.
+list_constants = pytest.mark.parametrize(
+    "typ,n_args,source,value",
+    [
+        ("DynArray[uint256, 2][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+        ("DynArray[uint256, 5][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+        ("DynArray[uint256, 2][2][1]", 3, "[[[1, 2], [3, 4]]]", [[[1, 2], [3, 4]]]),
+        ("DynArray[String[3], 2][1]", 2, '[["abc", ""]]', [["abc", ""]]),
+        ("DynArray[DynArray[uint256, 2], 2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+        # struct constructors are not folded
+        ("DynArray[P, 2]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+        ("DynArray[P, 5]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+        ("DynArray[P, 2][1]", 2, "[[P(a=1), P(a=2)]]", [[(1,), (2,)]]),
+    ],
+)
+
+
+def check_getter(tx_failed, getter, n_args, value, *index):
+    if len(index) == n_args:
+        assert getter(*index) == value
+        return
+
+    for i, item in enumerate(value):
+        check_getter(tx_failed, getter, n_args, item, *index, i)
+
+    # the index is checked against the actual length, not against the bound
+    padding = [0] * (n_args - len(index) - 1)
+    with tx_failed():
+        getter(*index, len(value), *padding)
+
+
+@list_constants
+def test_public_list_constant_return(get_contract, tx_failed, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+struct S:
+    a: uint256
+    b: {typ}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo() -> {typ}:
+    return C
+
+@external
+def foo_tuple() -> (uint256, {typ}):
+    return 7, C
+
+@external
+def foo_struct() -> S:
+    return S(a=7, b=C)
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    assert c.foo_tuple() == (7, value)
+    assert c.foo_struct() == (7, value)
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@list_constants
+def test_public_list_constant_log(get_contract, get_logs, tx_failed, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+event E:
+    a: uint256
+    b: {typ}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo():
+    log E(a=7, b=C)
+    """
+    c = get_contract(code)
+
+    c.foo()
+    (event,) = get_logs(c, "E")
+    assert event.args.a == 7
+    assert event.args.b == value
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@list_constants
+def test_public_list_constant_abi_encode(get_contract, tx_failed, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+@external
+def encode_arg(x: {typ}) -> Bytes[1024]:
+    return abi_encode(x)
+
+@external
+def encode() -> Bytes[1024]:
+    return abi_encode(C)
+
+@external
+def encoded_length() -> uint256:
+    return len(abi_encode(C))
+
+@external
+def same_hash(x: {typ}) -> bool:
+    return keccak256(abi_encode(x)) == keccak256(abi_encode(C))
+    """
+    c = get_contract(code)
+
+    expected = c.encode_arg(value)
+    assert c.encode() == expected
+    assert c.encoded_length() == len(expected)
+    assert c.same_hash(value) is True
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@list_constants
+def test_public_list_constant_variable(get_contract, tx_failed, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+x: {typ}
+
+@external
+def foo() -> {typ}:
+    x: {typ} = C
+    return x
+
+@external
+def bar() -> {typ}:
+    self.x = C
+    return self.x
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    assert c.bar() == value
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@pytest.mark.parametrize("exports", ("lib1.C", "lib1.__interface__"))
+def test_public_list_constant_exported(get_contract, make_input_bundle, tx_failed, exports):
+    lib1 = """
+C: public(constant(DynArray[uint256, 2][2])) = [[1, 2], [3, 4]]
+    """
+    main = f"""
+import lib1
+
+exports: {exports}
+
+@external
+def foo() -> DynArray[uint256, 2][2]:
+    return lib1.C
+
+@external
+def bar(x: DynArray[uint256, 2][2]) -> bool:
+    return keccak256(abi_encode(x)) == keccak256(abi_encode(lib1.C))
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1})
+    c = get_contract(main, input_bundle=input_bundle)
+
+    value = [[1, 2], [3, 4]]
+    assert c.foo() == value
+    assert c.bar(value) is True
+    check_getter(tx_failed, c.C, 2, value)
+
+
+# the arguments of a getter are named arg0, arg1, ..
+def test_public_list_constant_named_like_getter_argument(get_contract, tx_failed):
+    code = """
+struct P:
+    a: uint256
+
+arg1: public(constant(DynArray[P, 2])) = [P(a=1), P(a=2)]
+
+@external
+def foo() -> DynArray[P, 2]:
+    return arg1
+    """
+    c = get_contract(code)
+
+    value = [(1,), (2,)]
+    assert c.foo() == value
+    check_getter(tx_failed, c.arg1, 1, value)
+
+
+def test_public_list_constant_getter_argument_collision():
+    code = """
+arg0: public(constant(DynArray[uint256, 2])) = [1, 2]
+    """
+    with pytest.raises(NamespaceCollision) as e:
+        compile_code(code)
+
+    assert e.value._message == "'arg0' has already been declared"
