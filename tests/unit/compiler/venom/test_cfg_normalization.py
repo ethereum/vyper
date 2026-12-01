@@ -22,7 +22,7 @@ def test_split_djmp_edge_updates_jump_table():
         jnz %c, @dispatch, @fallback
     dispatch:
         %t = source
-        djmp %t, @fallback, @bucket
+        djmp %t, @fallback, @bucket, @fallback
     bucket:
         %d = source
         jnz %d, @fallback, @match
@@ -36,6 +36,7 @@ def test_split_djmp_edge_updates_jump_table():
         dbsection jumptable:
             db @fallback
             db @bucket
+            db @fallback
     }
     """
     ctx = parse_venom(code)
@@ -47,7 +48,8 @@ def test_split_djmp_edge_updates_jump_table():
     djmp_labels = list(djmp.get_label_operands())
 
     table = [item.data for item in ctx.data_segment[0].data_items]
-    assert table == [IRLabel("dispatch_split_fallback"), IRLabel("bucket")]
+    split = IRLabel("dispatch_split_fallback")
+    assert table == [split, IRLabel("bucket"), split]
     assert all(label in djmp_labels for label in table)
 
 

@@ -70,6 +70,7 @@ class IRPass:
     def _replace_data_labels(self, label_map: dict[IRLabel, IRLabel]) -> None:
         """
         Replace labels in the data segment (e.g. djmp jump tables).
+        `label_map` is applied once, so it must not contain chains.
         """
         for data_section in self.function.ctx.data_segment:
             for item in data_section.data_items:
