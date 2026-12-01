@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Optional, Union
 
 from vyper import ast as vy_ast
 from vyper.codegen_venom.value import VyperValue
-from vyper.exceptions import ArgumentException, CompilerPanic, StateAccessViolation
+from vyper.exceptions import ArgumentException, CompilerPanic, StateAccessViolation, UnfoldableNode
 from vyper.semantics.types import BoolT, BytesT, TupleT, is_unbounded_bytestring_type
 from vyper.semantics.types.shortcuts import BYTES32_T
 from vyper.venom.basicblock import IRLiteral, IROperand, IRVariable
@@ -41,23 +41,18 @@ def _is_msg_data(node) -> bool:
 
 
 def _get_literal_kwarg(node: vy_ast.Call, kwarg_name: str, default):
-    """Extract a literal value from a keyword argument."""
+    """Extract the value of a literal-only keyword argument.
+
+    Raises UnfoldableNode if the value cannot be folded, rather than
+    silently falling back to a falsey value.
+    """
     kw_node = _get_kwarg_value(node, kwarg_name)
     if kw_node is None:
         return default
-    # Try to get folded value
-    if hasattr(kw_node, "get_folded_value"):
-        folded = kw_node.get_folded_value()
-        if isinstance(folded, vy_ast.Int):
-            return folded.value
-        if isinstance(folded, vy_ast.NameConstant):
-            return folded.value
-    # Try direct value
-    if isinstance(kw_node, vy_ast.Int):
-        return kw_node.value
-    if isinstance(kw_node, vy_ast.NameConstant):
-        return kw_node.value
-    return default
+    folded = kw_node.reduced()
+    if isinstance(folded, (vy_ast.Int, vy_ast.NameConstant)):
+        return folded.value
+    raise UnfoldableNode(f"unfoldable literal kwarg: {kwarg_name}", kw_node)
 
 
 def lower_raw_call(node: vy_ast.Call, ctx: VenomCodegenContext) -> Union[IROperand, VyperValue]:

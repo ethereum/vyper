@@ -6,7 +6,7 @@ from hexbytes import HexBytes
 import vyper.ir.compile_ir as compile_ir
 from tests.utils import ZERO_ADDRESS
 from vyper.compiler import compile_code
-from vyper.exceptions import InvalidOperation, StructureException
+from vyper.exceptions import InvalidOperation, StructureException, UnfoldableNode
 from vyper.ir.compile_ir import DATA_ITEM, PUSH, PUSHLABEL, DataHeader, Label
 from vyper.utils import EIP_170_LIMIT, ERC5202_PREFIX, checksum_encode, keccak256
 
@@ -830,6 +830,29 @@ def foo() -> address:
     with pytest.raises(InvalidOperation) as excinfo:
         compile_code(code)
     assert excinfo.value.message == "`Never` does not have an abi encoding"
+
+
+# `empty(bool)` does not fold yet (#5153); both pipelines must reject it
+# instead of silently treating it as falsey
+@pytest.mark.parametrize(
+    "call",
+    [
+        'raw_create(b"", revert_on_failure=empty(bool))',
+        'raw_create(b"", revert_on_failure=not empty(bool))',
+        "create_minimal_proxy_to(target, revert_on_failure=empty(bool))",
+        "create_copy_of(target, revert_on_failure=empty(bool))",
+        "create_from_blueprint(target, revert_on_failure=empty(bool))",
+        'create_from_blueprint(target, b"", raw_args=empty(bool))',
+    ],
+)
+@pytest.mark.xfail(raises=UnfoldableNode)
+def test_create_literal_kwarg_unfoldable(call):
+    code = f"""
+@external
+def foo(target: address) -> address:
+    return {call}
+    """
+    assert compile_code(code) is not None
 
 
 def test_raw_create(get_contract, env):
