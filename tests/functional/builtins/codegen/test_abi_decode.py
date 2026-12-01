@@ -1061,22 +1061,24 @@ def foo():
         c.foo()
 
 
-def test_abi_decode_extcall_wrapping_head(env, tx_failed, get_contract):
-    # a head just below 2**256 makes the end of S's static section wrap
-    # around to a small address. the decode must revert, not run out of
-    # gas loading S from the far pointer. which heads wrap depends on where
-    # the returndata buffer sits in memory, so try a range of them
-    code = """
+@pytest.mark.parametrize("typ", ["String[32]", "DynArray[uint256, 3]", "S"])
+def test_abi_decode_extcall_wrapping_head(env, tx_failed, get_contract, typ):
+    # a head just below 2**256 makes the end of the length word (or of S's
+    # static section) wrap around to a small address. the decode must
+    # revert, not run out of gas loading from the far pointer. which heads
+    # wrap depends on where the returndata buffer sits in memory, so try a
+    # range of them
+    code = f"""
 struct S:
     a: uint256[2]
     b: String[32]
 
 interface A:
-    def bar() -> S: view
+    def bar() -> {typ}: view
 
 @external
 def foo(a: address):
-    x: S = staticcall A(a).bar()
+    x: {typ} = staticcall A(a).bar()
     """
     c = get_contract(code)
     for distance in range(32, 1024, 32):
