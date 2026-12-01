@@ -65,7 +65,12 @@ class IRPass:
         for bb in self.function.get_basic_blocks():
             bb.replace_operands(label_map)
 
-        # Also update labels in data segment.
+        self._replace_data_labels(label_map)
+
+    def _replace_data_labels(self, label_map: dict[IRLabel, IRLabel]) -> None:
+        """
+        Replace labels in the data segment (e.g. djmp jump tables).
+        """
         for data_section in self.function.ctx.data_segment:
             for item in data_section.data_items:
                 data = item.data

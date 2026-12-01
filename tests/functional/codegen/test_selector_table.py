@@ -441,6 +441,35 @@ def aILR4U1Z()->uint256:
     assert c.aX61QLPWF() == 1  # will revert if the header section is misaligned
 
 
+def test_sparse_selector_table_empty_bucket_hits_default(env, get_contract):
+    # a selector landing in an empty bucket of the sparse table jumps
+    # straight from the table to the default function
+    n_fns = 8
+    fns = "".join(f"""
+@external
+def fn_{i}(a: uint256) -> uint256:
+    return a + {i}
+""" for i in range(n_fns))
+    code = f"""
+x: public(uint256)
+{fns}
+@external
+def __default__():
+    for i: uint256 in range(10):
+        self.x += i
+    """
+    sigs = [f"fn_{i}(uint256)" for i in range(n_fns)] + ["x()"]
+    n_buckets, buckets = generate_sparse_jumptable_buckets(sigs)
+    method_ids = {utils.method_id_int(sig) for sig in sigs}
+    selector = next(s for s in range(2**32) if s % n_buckets not in buckets and s not in method_ids)
+
+    c = get_contract(code, override_opt_level=OptimizationLevel.GAS)
+    env.message_call(c.address, data=selector.to_bytes(4, "big") + b"\x00" * 32)
+
+    assert c.x() == 45
+    assert c.fn_3(1) == 4
+
+
 @given(
     n_methods=st.integers(min_value=1, max_value=100),
     seed=st.integers(min_value=0, max_value=2**64 - 1),

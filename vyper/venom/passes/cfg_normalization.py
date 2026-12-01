@@ -44,6 +44,10 @@ class CFGNormalization(IRPass):
 
         pred_terminal = pred_bb.instructions[-1]
         pred_terminal.replace_label_operands({bb.label: split_label})
+        if pred_terminal.opcode == "djmp":
+            # a djmp jumps through a table in the data segment, which
+            # must agree with the djmp's label operands
+            self._replace_data_labels({bb.label: split_label})
 
         # variables referenced in the phi node from pred_bb might be defined
         # either by a phi in pred_bb, or in a block that dominates pred_bb.
