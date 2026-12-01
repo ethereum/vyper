@@ -168,37 +168,23 @@ def test_malformed_input_same_outcome_on_every_ingress_path(
 
 
 def test_malformed_input_rejection_is_a_plain_revert(env, ingress):
-    # Every rejected case reverts (no out-of-gas) on every path, except a head
-    # offset far past the payload on the memory-backed paths, see
-    # test_far_head_offset_out_of_gas_on_memory_paths.
-    for name, body, expected in _MALFORMED_CASES:
-        if expected is not None or name == "head_far_past_payload":
+    # Every rejected case reverts (no out-of-gas) on every path, a head offset
+    # far past the payload included: its length word is checked against the
+    # payload end before it is read.
+    for _name, body, expected in _MALFORMED_CASES:
+        if expected is not None:
             continue
         for path in _INGRESS_PATHS:
             with pytest.raises(ExecutionReverted):
                 _run_ingress(env, ingress, path, body, gas=1_000_000)
 
 
-def test_far_head_offset_out_of_gas_on_memory_paths(env, ingress):
-    # A head offset far past the payload. Calldata reads past its end as
-    # zeros, so the calldata path fails its bounds check and reverts. The
-    # memory-backed paths load the element length word from the offset
-    # before checking it against the payload end, and that memory access
-    # runs out of gas. The bounded decoder behaves the same way on the same
-    # input.
+def test_far_head_offset_reverts_on_bounded_decoder(env, ingress):
+    # The bounded decoder checks the element length word before reading it
+    # too: a head offset far past the payload reverts, not out-of-gas.
     body = _body(1, [2**64], _word(1) + b"q".ljust(32, b"\0"))
-
     with pytest.raises(ExecutionReverted):
-        _run_ingress(env, ingress, "calldata", body)
-
-    for path in ("returndata", "abi_decode"):
-        with pytest.raises(EvmError) as excinfo:
-            _run_ingress(env, ingress, path, body)
-        assert not isinstance(excinfo.value, ExecutionReverted), path
-
-    with pytest.raises(EvmError) as excinfo:
         _run_ingress_bounded(env, ingress, "abi_decode", body)
-    assert not isinstance(excinfo.value, ExecutionReverted)
 
 
 def test_huge_element_length_reverts_cheaply(env, ingress):

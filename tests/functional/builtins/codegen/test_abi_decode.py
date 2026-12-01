@@ -1,7 +1,7 @@
 import pytest
 from eth.codecs import abi
 
-from tests.evm_backends.base_env import EvmError, ExecutionReverted
+from tests.evm_backends.base_env import EvmError
 from tests.utils import decimal_to_int, deploy_raw_returner
 from vyper.compiler import compile_code
 from vyper.exceptions import ArgumentException, StructureException
@@ -439,18 +439,18 @@ def abi_decode(x: Bytes[160]) -> uint256:
     assert c.abi_decode(encoded) == expected
 
 
+# a head pointing far past the buffer reverts; it must not run out of gas
+# loading the length word
 @pytest.mark.parametrize(
-    "output_typ1,output_typ2,input_,error,error_property",
+    "output_typ1,output_typ2,input_",
     [
-        ("DynArray[uint256, 3]", "uint256", b"", ExecutionReverted, ""),
-        ("DynArray[uint256, 3]", "uint256", b"\x01" * 128, EvmError, "OUT_OF_GAS_ERROR"),
-        ("Bytes[5]", "address", b"", ExecutionReverted, ""),
-        ("Bytes[5]", "address", b"\x01" * 128, EvmError, "OUT_OF_GAS_ERROR"),
+        ("DynArray[uint256, 3]", "uint256", b""),
+        ("DynArray[uint256, 3]", "uint256", b"\x01" * 128),
+        ("Bytes[5]", "address", b""),
+        ("Bytes[5]", "address", b"\x01" * 128),
     ],
 )
-def test_clamper_dynamic_tuple(
-    get_contract, tx_failed, output_typ1, output_typ2, input_, error, error_property, env
-):
+def test_clamper_dynamic_tuple(get_contract, tx_failed, output_typ1, output_typ2, input_):
     contract = f"""
 @external
 def abi_decode(x: Bytes[224]) -> ({output_typ1}, {output_typ2}):
@@ -460,7 +460,7 @@ def abi_decode(x: Bytes[224]) -> ({output_typ1}, {output_typ2}):
     return a, b
     """
     c = get_contract(contract)
-    with tx_failed(error, exc_text=getattr(env, error_property, None)):
+    with tx_failed():
         c.abi_decode(input_)
 
 
@@ -1059,6 +1059,30 @@ def foo():
     c = get_contract(code)
     with tx_failed():
         c.foo()
+
+
+def test_abi_decode_extcall_wrapping_head(env, tx_failed, get_contract):
+    # a head just below 2**256 makes the end of S's static section wrap
+    # around to a small address. the decode must revert, not run out of
+    # gas loading S from the far pointer. which heads wrap depends on where
+    # the returndata buffer sits in memory, so try a range of them
+    code = """
+struct S:
+    a: uint256[2]
+    b: String[32]
+
+interface A:
+    def bar() -> S: view
+
+@external
+def foo(a: address):
+    x: S = staticcall A(a).bar()
+    """
+    c = get_contract(code)
+    for distance in range(32, 1024, 32):
+        payload = (2**256 - distance).to_bytes(32, "big") + b"\0" * 192
+        with tx_failed():
+            c.foo(deploy_raw_returner(env, payload).address)
 
 
 def test_abi_decode_extcall_oob(tx_failed, get_contract):

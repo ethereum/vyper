@@ -821,15 +821,12 @@ def test_malformed_dynarray_of_structs_offset_same_outcome_on_every_wrapped_path
 @pytest.mark.parametrize("bound", _ARRAY_BOUNDS)
 def test_dynarray_of_structs_offset_word_near_the_top(env, array_ingress, tx_failed, bound):
     # the offset points 27 bytes below the top of the address space. In
-    # memory that is below the payload, which every path rejects. Calldata
-    # args start at 4, so for the bounded array the pointer is past the end of
-    # calldata, where reads are zero: the bounded decoder accepts an empty
-    # array there, as it does for `DynArray[uint256, 3]`; the unbounded
-    # decoder's wrap checks reject it.
+    # memory that is below the payload; calldata args start at 4, so there
+    # the pointer is past the end of calldata. Every path checks the length
+    # word against the end of its input before reading it, and rejects it.
     payload = word(2**256 - 31) + _MALFORMED_ARRAY_CASES[0][1]
     for path in _INGRESS_PATHS[:-1]:
-        expected = [0] if bound != "INF" and path == "calldata" else None
-        _check_array_ingress(env, array_ingress[bound], tx_failed, path, payload, expected)
+        _check_array_ingress(env, array_ingress[bound], tx_failed, path, payload, None)
 
 
 @pytest.mark.parametrize("bound", _ARRAY_BOUNDS)

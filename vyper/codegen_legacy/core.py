@@ -972,6 +972,17 @@ def _abi_payload_size(ir_node):
     raise CompilerPanic("unreachable")  # pragma: nocover
 
 
+def _abi_length_word_check(ir_node, hi):
+    """
+    Check that the length word at `ir_node` lies in the buffer (without
+    wrapping) before it is loaded, so that an out-of-range offset reverts
+    instead of expanding memory.
+    """
+    word_end = add_ofst(ir_node, DYNAMIC_ARRAY_OVERHEAD * ir_node.location.word_scale)
+    with word_end.cache_when_complex("word_end") as (b, word_end):
+        return b.resolve(["assert", ["and", ["ge", word_end, ir_node], ["le", word_end, hi]]])
+
+
 def potential_overlap(left, right):
     """
     Return true if make_setter(left, right) could potentially trample
@@ -1071,8 +1082,12 @@ def make_setter(left, right, hi=None):
         ret = ["seq"]
         if hi is not None:
             item_end = add_ofst(right, right.typ.abi_type.static_size())
-            len_check = ["assert", ["le", item_end, hi]]
-            ret.append(len_check)
+            len_check = ["le", item_end, hi]
+            if right.typ.abi_type.is_dynamic():
+                # right may come from an out-of-range offset: item_end must
+                # not wrap. (a static type is never reached through an offset.)
+                len_check = ["and", ["ge", item_end, right], len_check]
+            ret.append(["assert", len_check])
 
         ret.append(_complex_make_setter(left, right, hi=hi))
         return b1.resolve(IRnode.from_list(ret))
@@ -1267,25 +1282,29 @@ def clamp_bytestring(ir_node, hi=None):
     if not is_bounded_length(t.maxlen):
         raise CodegenPanic("clamp_bytestring: unbounded bytestring type")
 
+    ret = ["seq"]
+
+    assert (hi is not None) == _dirty_read_risk(ir_node)
+    if hi is not None:
+        ret.append(_abi_length_word_check(ir_node, hi))
+
     # check if byte array length is within type max
     with get_bytearray_length(ir_node).cache_when_complex("length") as (b1, length):
         len_check = ["assert", ["le", length, t.maxlen]]
 
-        assert (hi is not None) == _dirty_read_risk(ir_node)
         if hi is not None:
             assert t.maxlen < 2**64  # sanity check
 
             # NOTE: this add does not risk arithmetic overflow because
-            # length is bounded by maxlen.
-            # however(!) _abi_payload_size can OOG, since it loads the word
-            # at `ir_node` to find the length of the bytearray, which could
-            # be out-of-bounds.
-            # if we didn't get OOG, we could overflow in `add`.
+            # the length word is in bounds and length is bounded by maxlen
+            # (checked first).
             item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
-            len_check = ["seq", ["assert", ["le", item_end, hi]], len_check]
+            len_check = ["seq", len_check, ["assert", ["le", item_end, hi]]]
 
-        return IRnode.from_list(b1.resolve(len_check), error_msg=f"{ir_node.typ} bounds check")
+        ret.append(b1.resolve(len_check))
+
+    return IRnode.from_list(ret, error_msg=f"{ir_node.typ} bounds check")
 
 
 def clamp_dyn_array(ir_node, hi=None):
@@ -1303,18 +1322,20 @@ def clamp_dyn_array(ir_node, hi=None):
         assert t.count < 2**64  # sanity check
 
         # NOTE: this add does not risk arithmetic overflow because
-        # length is bounded by count * elemsize.
-        # however(!) _abi_payload_size can OOG, since it loads the word
-        # at `ir_node` to find the length of the bytearray, which could
-        # be out-of-bounds.
-        # if we didn't get OOG, we could overflow in `add`.
+        # the count word is in bounds and the payload size is bounded
+        # by count * elemsize (count is checked first).
         item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
         # if the subtype is dynamic, the length check is performed in
         # the recursion, UNLESS the count is zero. here we perform the
         # check all the time, but it could maybe be optimized out in the
         # make_setter loop (in the common case that runtime count > 0).
-        len_check = ["seq", ["assert", ["le", item_end, hi]], len_check]
+        len_check = [
+            "seq",
+            _abi_length_word_check(ir_node, hi),
+            len_check,
+            ["assert", ["le", item_end, hi]],
+        ]
 
     return IRnode.from_list(len_check, error_msg=f"{ir_node.typ} bounds check")
 
