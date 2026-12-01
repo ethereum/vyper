@@ -327,9 +327,8 @@ class ExprInfo:
     attr: Optional[str] = None
     _writes: OrderedSet[VarAccess] = field(default_factory=OrderedSet)
     _reads: OrderedSet[VarAccess] = field(default_factory=OrderedSet)
-    # the accesses of the whole expression, those of the internal functions
-    # it can reach included, with abstract callees resolved to their
-    # overrides; only state variables count for a callee
+    # like `_writes` and `_reads`, but a call to an abstract function takes
+    # the accesses of its override
     _writes_post_overrides: OrderedSet[VarAccess] = field(default_factory=OrderedSet)
     _reads_post_overrides: OrderedSet[VarAccess] = field(default_factory=OrderedSet)
 

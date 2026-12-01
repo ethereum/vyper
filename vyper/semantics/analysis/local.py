@@ -27,7 +27,6 @@ from vyper.exceptions import (
 
 # TODO consolidate some of these imports
 from vyper.semantics.analysis.base import (
-    ExprInfo,
     Modifiability,
     ModuleInfo,
     ModuleOwnership,
@@ -153,29 +152,19 @@ def _reaches_through_subscript(node: vy_ast.VyperNode) -> bool:
     return False
 
 
-def _record_accesses_post_overrides(node: vy_ast.ExprNode, info: ExprInfo) -> None:
-    """Record on `info` the accesses of the whole expression `node`.
-
-    Overrides are resolved, and the functions a call can reach analysed,
-    before any function body is analysed, so the accesses of a call to an
-    abstract function can be those of its override.
-    """
+def _accesses_post_overrides(
+    node: vy_ast.ExprNode,
+) -> tuple[OrderedSet[VarAccess], OrderedSet[VarAccess]]:
+    """Return the reads and writes of the whole expression `node`, with the
+    calls to abstract functions resolved to their overrides."""
+    reads: OrderedSet[VarAccess] = OrderedSet()
+    writes: OrderedSet[VarAccess] = OrderedSet()
     for n in node.get_descendants(include_self=True):
         # type expressions, e.g. `S` in `S(a=1)`, have no expr info
         if isinstance(n, vy_ast.ExprNode) and n._expr_info is not None:
-            info._reads_post_overrides |= n._expr_info._reads
-            info._writes_post_overrides |= n._expr_info._writes
-        if isinstance(n, vy_ast.Call):
-            func_t = n.func._metadata.get("type")
-            if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
-                callee = func_t.get_concrete_override()
-                for fn_t in (callee, *callee.reachable_internal_functions):
-                    info._reads_post_overrides.update(
-                        a for a in fn_t.get_variable_reads() if a.variable.is_state_variable()
-                    )
-                    info._writes_post_overrides.update(
-                        a for a in fn_t.get_variable_writes() if a.variable.is_state_variable()
-                    )
+            reads |= n._expr_info._reads_post_overrides
+            writes |= n._expr_info._writes_post_overrides
+    return reads, writes
 
 
 def index_writes_base(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
@@ -183,8 +172,9 @@ def index_writes_base(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
 
     The check is per variable, not per member: popping `x.a` writes `x`.
     """
-    base_reads = {a.variable for a in base._expr_info._reads_post_overrides}
-    return not base_reads.isdisjoint(a.variable for a in index._expr_info._writes_post_overrides)
+    base_reads, _ = _accesses_post_overrides(base)
+    _, index_writes = _accesses_post_overrides(index)
+    return not {a.variable for a in base_reads}.isdisjoint(a.variable for a in index_writes)
 
 
 def contains_writeable_call(node: vy_ast.VyperNode) -> bool:
@@ -233,7 +223,7 @@ def index_calls_out(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
     """
     return any(
         a.variable.decl_node is not None and a.variable.modifiability != Modifiability.CONSTANT
-        for a in base._expr_info._reads_post_overrides
+        for a in _accesses_post_overrides(base)[0]
     ) and contains_writeable_call(index)
 
 
@@ -758,6 +748,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
         assert var_access is not None
 
         info._writes.add(var_access)
+        info._writes_post_overrides.add(var_access)
 
     def _handle_module_access(self, target: vy_ast.ExprNode):
         root_module_info = check_module_uses(target)
@@ -1130,8 +1121,7 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
             var_access = _get_variable_access(node)
             if var_access is not None:
                 info._reads.add(var_access)
-
-            _record_accesses_post_overrides(node, info)
+                info._reads_post_overrides.add(var_access)
 
             if self.function_analyzer:
                 for s in self.function_analyzer.loop_variables:
@@ -1255,6 +1245,17 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
                 for s in func_type.get_variable_reads():
                     if s.variable.is_state_variable():
                         func_info._reads.add(s)
+
+                # overrides are resolved, and the functions a call can reach
+                # analysed, before any function body is analysed
+                callee = func_type.get_concrete_override()
+                for fn_t in (callee, *callee.reachable_internal_functions):
+                    for s in fn_t.get_variable_writes():
+                        if s.variable.is_state_variable():
+                            func_info._writes_post_overrides.add(s)
+                    for s in fn_t.get_variable_reads():
+                        if s.variable.is_state_variable():
+                            func_info._reads_post_overrides.add(s)
 
             if self.function_analyzer:
                 self._check_call_mutability(func_type.mutability)
