@@ -444,6 +444,8 @@ def foo() -> uint256:
         "self.d[extcall Target(msg.sender).f()]",
         "self.d[self.calls_out()]",
         "self.d[convert(create_forwarder_to(msg.sender), uint256) % 4]",
+        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32), uint256) % 4]",
+        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=False), uint256)]",
     ],
 )
 def test_index_calling_out_rejected(expr):
@@ -466,6 +468,31 @@ def foo() -> uint256:
     assert e.value.message == _CALL_MSG
     assert e.value.hint == _HINT
     assert e.value.annotations[0].node_source_code == expr
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "self.d[staticcall Target(msg.sender).f()]",
+        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=True), uint256)]",
+    ],
+)
+def test_index_static_call_compiles(request, experimental_codegen, expr):
+    # a static call can't modify `self.d`; legacy codegen still rejects any
+    # call in the index
+    if not experimental_codegen:
+        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="risky overlap"))
+    code = f"""
+interface Target:
+    def f() -> uint256: view
+
+d: DynArray[uint256, 4]
+
+@external
+def foo() -> uint256:
+    return {expr}
+    """
+    compile_code(code)
 
 
 @pytest.mark.parametrize(
