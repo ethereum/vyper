@@ -49,41 +49,70 @@ def validate_version_pragma(version_str: str, location: tuple[str, int, int]) ->
 
 
 def _parse_pragma(comment_contents, settings, is_interface, code, start):
-    pragma = comment_contents.removeprefix("pragma ").strip()
+    pragma = comment_contents.removeprefix("pragma")
+    assert pragma != comment_contents  # sanity check removeprefix did something
+    assert pragma == "" or pragma[0] in (" ", "\t")
+
+    pragma = pragma.rstrip()  # ignore whitespace, but only on the right end
 
     # location for error messages
     location = code, *start
 
-    if pragma.startswith("version "):
+    if "\t" in pragma:
+        raise PragmaException("tab is not valid in a pragma", *location)
+
+    pragma = pragma.removeprefix(" ")
+
+    parts = pragma.split(" ")
+
+    if any(part == "" for part in parts):
+        raise PragmaException("only single spaces are valid in a pragma", *location)
+
+    if len(parts) == 0:
+        raise PragmaException("missing setting", *location)
+
+    setting, *arguments = parts
+
+    def validate_number_of_arguments(setting, expected, gotten) -> None:
+        if expected != gotten:
+            msg = f"wrong number of arguments for {setting}: expected {expected}, got {gotten}"
+            raise PragmaException(msg, *location)
+
+    if setting == "version":
         if settings.compiler_version is not None:
             raise PragmaException("pragma version specified twice!", *location)
-        compiler_version = pragma.removeprefix("version ").strip()
+
+        validate_number_of_arguments(setting, 1, len(arguments))
+        (compiler_version,) = arguments
         validate_version_pragma(compiler_version, location)
         settings.compiler_version = compiler_version
         return
 
     # TODO: refactor these to something like Settings.from_pragma
     # note similarity to cli arg parsing.
-    if pragma.startswith("optimize "):
+    if setting == "optimize":
         if settings.optimize is not None:
             raise PragmaException("pragma optimize specified twice!", *location)
         try:
-            mode = pragma.removeprefix("optimize").strip()
+            validate_number_of_arguments(setting, 1, len(arguments))
+            (mode,) = arguments
             settings.optimize = OptimizationLevel.from_string(mode)
         except ValueError:
             raise PragmaException(f"Invalid optimization mode `{mode}`", *location)
         return
 
-    if pragma.startswith("evm-version "):
+    if setting == "evm-version":
         if settings.evm_version is not None:
             raise PragmaException("pragma evm-version specified twice!", *location)
-        evm_version = pragma.removeprefix("evm-version").strip()
+        validate_number_of_arguments(setting, 1, len(arguments))
+        (evm_version,) = arguments
         if evm_version not in EVM_VERSIONS:
             raise PragmaException(f"Invalid evm version: `{evm_version}`", *location)
         settings.evm_version = evm_version
         return
 
-    if pragma in ("experimental-codegen", "venom-experimental"):
+    if setting in ("experimental-codegen", "venom-experimental"):
+        validate_number_of_arguments(setting, 0, len(arguments))
         if settings.experimental_codegen is not None:
             raise PragmaException(
                 "pragma experimental-codegen/venom-experimental specified twice!", *location
@@ -91,25 +120,31 @@ def _parse_pragma(comment_contents, settings, is_interface, code, start):
         settings.experimental_codegen = True
         return
 
-    if pragma == "enable-decimals":
+    if setting == "enable-decimals":
+        validate_number_of_arguments(setting, 0, len(arguments))
         if settings.enable_decimals is not None:
             raise PragmaException("pragma enable_decimals specified twice!", *location)
         settings.enable_decimals = True
         return
 
-    if pragma.startswith("nonreentrancy "):
+    if setting == "nonreentrancy":
         if is_interface:
             raise PragmaException("pragma nonreentrancy not allowed in interface files!", *location)
 
         if settings.nonreentrancy_by_default is not None:
             raise PragmaException("pragma nonreentrancy specified twice!", *location)
-        pragma = pragma.removeprefix("nonreentrancy").strip()
-        if pragma not in ("on", "off"):
+
+        validate_number_of_arguments(setting, 1, len(arguments))
+
+        (enabled,) = arguments
+
+        if enabled not in ("on", "off"):
             raise PragmaException("invalid pragma reentrancy (expected on/off)", *location)
-        settings.nonreentrancy_by_default = pragma == "on"
+
+        settings.nonreentrancy_by_default = enabled == "on"
         return
 
-    raise PragmaException(f"Unknown pragma `{pragma.split()[0]}`", *location)  # pragma: nocover
+    raise PragmaException(f"Unknown pragma `{setting}`", *location)  # pragma: nocover
 
 
 class ParserState(enum.Enum):
@@ -313,23 +348,29 @@ class PreParser:
             newstart = lineno, col - adj
 
             if typ == COMMENT:
-                contents = string[1:].strip()
+                # allow both `#pragma ...` and `# pragma` (and same for @version)
+                contents = string[1:].removeprefix(" ")
+
                 if contents.startswith("@version"):
                     if settings.compiler_version is not None:
                         raise PragmaException("compiler version specified twice!", code, *start)
-                    compiler_version = contents.removeprefix("@version ").strip()
+                    compiler_version = contents.removeprefix("@version").strip()
                     validate_version_pragma(compiler_version, (code, *start))
                     settings.compiler_version = compiler_version
 
-                elif contents.startswith("pragma "):
+                # also accept the malformed version so we can error instead of warn
+                elif contents.startswith("pragma") and (
+                    contents == "pragma" or contents[len("pragma")].isspace()
+                ):
                     _parse_pragma(contents, settings, self._is_interface, code, start)
 
                 elif "pragma" in contents.casefold():
+
                     msg = "comment contains `pragma`, but is not a valid pragma"
                     loc = types.SimpleNamespace(
                         lineno=lineno, col_offset=col, full_source_code=code
                     )  # TODO: Create an actual object for this
-                    vyper_warn(msg, loc)
+                    vyper_warn(msg, loc)  # , hint=hint)
 
             if typ == NAME and string in ("class", "yield"):
                 raise SyntaxException(

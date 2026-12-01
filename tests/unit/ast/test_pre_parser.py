@@ -137,34 +137,6 @@ pragma_examples = [
     ),
     (
         """
-    #\tpragma optimize codesize
-    """,
-        Settings(optimize=OptimizationLevel.CODESIZE),
-        None,
-    ),
-    (
-        """
-    #  pragma optimize codesize
-    """,
-        Settings(optimize=OptimizationLevel.CODESIZE),
-        None,
-    ),
-    (
-        """
-    #\t \tpragma optimize codesize
-    """,
-        Settings(optimize=OptimizationLevel.CODESIZE),
-        None,
-    ),
-    (
-        """
-    #pragma optimize \tcodesize
-    """,
-        Settings(optimize=OptimizationLevel.CODESIZE),
-        None,
-    ),
-    (
-        """
     #pragma optimize none
     """,
         Settings(optimize=OptimizationLevel.NONE),
@@ -269,6 +241,14 @@ def test_parse_venom_pragma(code):
 
 
 invalid_pragmas = [
+    # needs a setting
+    "# pragma",
+    "# pragma ",
+    # tab is not a valid separator
+    "# pragma\tnonreentrancy on",
+    "# pragma nonreentrancy\ton",
+    "# pragma optimize \tcodesize",
+    "# pragma optimize\t codesize",
     # reentrancy does not exist, should be nonreentrancy
     """
 # pragma reentrancy on
@@ -354,14 +334,15 @@ def _assert_single_pragma_warning(record) -> None:
 
 
 BAD_PRAGMA = [
-    "# pragma",
-    "# pragma ",
-    "# pragma\tnonreentrancy on",
+    "#  pragma optimize codesize",
+    "#\tpragma optimize codesize",
+    "#\t \tpragma optimize codesize",
     "# \u200bpragma nonreentrancy on",
     "#\u200b pragma nonreentrancy on",
     "## pragma nonreentrancy on",
     "#Pragma nonreentrancy on",  # note: the no space version on its own is valid
     "# this also contains pragma, so it will warn",
+    "# pragmatic choice, this should warn (and not error) as well",
 ]
 
 
