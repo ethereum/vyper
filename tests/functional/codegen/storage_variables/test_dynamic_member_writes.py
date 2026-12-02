@@ -7,6 +7,10 @@ slots past them keep their earlier contents.
 Each case stores `old`, then a shorter value through a local whose buffer
 still holds `junk` past the shorter value's end. A copy of the whole
 buffer would write `junk`'s words into the slots; they must keep `old`'s.
+
+Assigning `empty(T)` to a struct, tuple or fixed array follows the same
+rule: it zeroes the static words and the length words, and the slots past
+each length keep their contents.
 """
 
 import pytest
@@ -215,11 +219,6 @@ def test_transient_write_of_empty_bytestring_keeps_data_word(
     _check_transient_write(get_contract, typ, old, junk, new, expected)
 
 
-STORAGE_SPACES = [
-    "{}",
-    pytest.param("transient({})", marks=pytest.mark.requires_evm_version("cancun")),
-]
-
 CLEAR_STRUCTS = """
 struct J:
     a: DynArray[uint256, 2]
@@ -246,33 +245,35 @@ CLEAR_CASES = [
     ),
 ]
 
+# (type of `v`, statements that store `x` in its elements 0, 1 and 2)
+CLEAR_ELEMENT_CASES = [
+    ("HashMap[uint256, J]", ["self.v[0] = x", "self.v[1] = x", "self.v[2] = x"]),
+    ("J[3]", ["self.v = [x, x, x]"]),
+    ("DynArray[J, 3]", ["self.v = [x, x, x]"]),
+]
 
-@pytest.mark.parametrize("declaration", STORAGE_SPACES)
-@pytest.mark.parametrize("typ,initial,expected", CLEAR_CASES)
-def test_clear_keeps_dead_slots(get_contract, declaration, typ, initial, expected):
+
+def _declare(typ, transient):
+    return f"transient({typ})" if transient else typ
+
+
+def _check_clear(get_contract, transient, typ, initial, expected):
     clearer = get_contract(f"""
 {CLEAR_STRUCTS}
 
-struct Guarded:
-    before: uint256
-    s: {typ}
-    after: uint256
-
-g: {declaration.format("Guarded")}
+s: {_declare(typ, transient)}
 
 @external
 def clear():
-    self.g.s = empty({typ})
+    self.s = empty({typ})
     """)
-    # `clear` runs through a delegatecall, over `words`: its first and last
-    # words lie at the slots of `before` and `after` and must survive. the
-    # three live in one variable so that a pre-cancun compile of the
-    # transient case raises a single EvmVersionException
-    initial = [101, *initial, 102]
-    expected = [101, *expected, 102]
+    # `clear` runs through a delegatecall, over `words`, which starts at the
+    # slot of `s`. the last word lies past `s` and must survive
+    initial = [*initial, 101]
+    expected = [*expected, 101]
     words = f"uint256[{len(initial)}]"
     probe = get_contract(f"""
-words: {declaration.format(words)}
+words: {_declare(words, transient)}
 
 @external
 def run(clearer: address, initial: {words}) -> {words}:
@@ -283,17 +284,67 @@ def run(clearer: address, initial: {words}) -> {words}:
     assert probe.run(clearer.address, initial) == expected
 
 
-@pytest.mark.parametrize("declaration", STORAGE_SPACES)
-def test_clear_reads_no_memory(compiler_settings, declaration):
-    if not compiler_settings.experimental_codegen:
-        pytest.skip("checks how venom lowers the clear")
+@pytest.mark.parametrize("typ,initial,expected", CLEAR_CASES)
+def test_storage_clear_keeps_dead_slots(get_contract, typ, initial, expected):
+    _check_clear(get_contract, False, typ, initial, expected)
 
+
+@pytest.mark.requires_evm_version("cancun")
+@pytest.mark.parametrize("typ,initial,expected", CLEAR_CASES)
+def test_transient_clear_keeps_dead_slots(get_contract, typ, initial, expected):
+    _check_clear(get_contract, True, typ, initial, expected)
+
+
+def _check_clear_element(get_contract, transient, typ, fill):
+    # clearing one element leaves the elements on both sides of it alone
+    fill = "\n    ".join(fill)
+    c = get_contract(f"""
+{CLEAR_STRUCTS}
+
+v: {_declare(typ, transient)}
+
+@external
+def run(x: J) -> (J, J, J):
+    {fill}
+    self.v[1] = empty(J)
+    return self.v[0], self.v[1], self.v[2]
+    """)
+    x = ([1, 2], 3, [4, 5, 6, 7], 8)
+    assert c.run(x) == (x, ([], 0, [0, 0, 0, 0], 0), x)
+
+
+@pytest.mark.parametrize("typ,fill", CLEAR_ELEMENT_CASES)
+def test_storage_clear_element_keeps_neighbours(get_contract, typ, fill):
+    _check_clear_element(get_contract, False, typ, fill)
+
+
+@pytest.mark.requires_evm_version("cancun")
+@pytest.mark.parametrize("typ,fill", CLEAR_ELEMENT_CASES)
+def test_transient_clear_element_keeps_neighbours(get_contract, typ, fill):
+    _check_clear_element(get_contract, True, typ, fill)
+
+
+def test_clear_checks_element_bounds(get_contract, tx_failed):
+    c = get_contract(f"""
+{CLEAR_STRUCTS}
+
+v: DynArray[J, 3]
+
+@external
+def clear(i: uint256):
+    self.v[i] = empty(J)
+    """)
+    with tx_failed():
+        c.clear(0)
+
+
+def _check_clear_reads_no_memory(compiler_settings, transient):
     source = f"""
 struct S:
     words: uint256[32]
     items: DynArray[uint256, 4]
 
-s: {declaration.format("S")}
+s: {_declare("S", transient)}
 
 @external
 def clear():
@@ -301,7 +352,19 @@ def clear():
     """
     out = compile_code(source, settings=compiler_settings, output_formats=["opcodes_runtime"])
     opcodes = out["opcodes_runtime"].split()
-    store = "TSTORE" if "transient" in declaration else "SSTORE"
     # one store in the loop over `words`, one for the length of `items`
-    assert opcodes.count(store) == 2
+    assert opcodes.count("TSTORE" if transient else "SSTORE") == 2
     assert "MLOAD" not in opcodes
+
+
+def test_storage_clear_reads_no_memory(experimental_codegen, compiler_settings):
+    if not experimental_codegen:
+        pytest.skip("checks how venom lowers the clear")
+    _check_clear_reads_no_memory(compiler_settings, False)
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_transient_clear_reads_no_memory(experimental_codegen, compiler_settings):
+    if not experimental_codegen:
+        pytest.skip("checks how venom lowers the clear")
+    _check_clear_reads_no_memory(compiler_settings, True)
