@@ -567,6 +567,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
             call_type = get_exact_type_from_node(msg_node.func, allow_type_exprs=True)
             if is_type_t(call_type, ErrorT):
                 self.expr_visitor.visit(msg_node, call_type.typedef)
+                self._check_revert_reason_mutability(msg_node)
                 self.func.mark_raised_error(call_type.typedef)
                 return
 
@@ -581,7 +582,25 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
         except TypeMismatch as e:
             raise InvalidType("revert reason must fit within String[1024]") from e
         self.expr_visitor.visit(msg_node, get_exact_type_from_node(msg_node))
+        self._check_revert_reason_mutability(msg_node)
         # CMC 2023-10-19 nice to have: tag UNREACHABLE nodes with a special type
+
+    def _check_revert_reason_mutability(self, msg_node: vy_ast.VyperNode) -> None:
+        "Checks a revert reason does not modify state; codegen evaluates it in a constant context"
+        for call_node in msg_node.get_descendants(vy_ast.Call, include_self=True):
+            func_type = call_node.func._metadata["type"]
+            modifies_state = False
+            if isinstance(func_type, ContractFunctionT):
+                modifies_state = func_type.is_modifying
+            elif isinstance(func_type, MemberFunctionT) and func_type.is_modifying:
+                # e.g. `self.x.pop()`. the same call on a memory variable
+                # does not touch state, so it stays allowed.
+                location = get_expr_info(call_node.func.value).location
+                modifies_state = location in (DataLocation.STORAGE, DataLocation.TRANSIENT)
+
+            if modifies_state:
+                msg = "May not call state modifying function within a revert reason."
+                raise StateAccessViolation(msg, call_node)
 
     def visit_Assert(self, node):
         if node.msg:
@@ -1208,10 +1227,6 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
                         "inside aggregate types",
                         arg,
                     )
-            for kwarg in node.keywords:
-                # We should only see special kwargs
-                kwarg_typ = func_type.call_site_kwargs[kwarg.arg].typ
-                self.visit(kwarg.value, kwarg_typ)
 
             if func_type.is_external:
                 return_t = func_type.return_type
@@ -1222,27 +1237,33 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
                         node,
                     )
                 if return_t is not None and return_t.has_wildcard:
-                    if not typ.has_wildcard and typ is not VOID_TYPE:
-                        # Replace the wildcards by the lengths of the concrete expected
-                        # type, which can be wider than the fixed lengths of the return type
-                        return_t = self._interpolate(return_t, typ, pos=node)
-                    else:
-                        # If the expected type is absent or still contains wildcards,
-                        # preserve the existing decoding behavior: resolve all return
-                        # wildcards to INF, even where the expected type has fixed bounds.
-                        return_t = return_t.resolve_wildcard()
-                        # unsupported INF shapes from wildcard resolution only exist per call site
-                        if not is_runtime_sizable_return_type(return_t):
-                            raise StructureException(
-                                "Function returns cannot contain unbounded sequence types "
-                                "inside aggregate types",
-                                node,
-                            )
+                    # a call which returns a value always has an expected type
+                    assert typ is not VOID_TYPE
+                    # Replace the wildcards by the lengths of the expected type,
+                    # which can be wider than the fixed lengths of the return type.
+                    # Where the expected type has a wildcard too, the length is INF.
+                    return_t = self._interpolate(return_t, typ, pos=node)
+                    # unsupported INF shapes from wildcard resolution only exist per call site
+                    if not is_runtime_sizable_return_type(return_t):
+                        raise StructureException(
+                            "Function returns cannot contain unbounded sequence types "
+                            "inside aggregate types",
+                            node,
+                        )
                     # Sanity check
                     assert func_type.return_type is not None
                     assert return_t.is_subtype_of(func_type.return_type)
                 # TODO: Instead overwrite the normal type metadata ?
                 node._metadata["call_return_type"] = return_t
+
+            for kwarg in node.keywords:
+                # We should only see special kwargs
+                kwarg_typ = func_type.call_site_kwargs[kwarg.arg].typ
+                if kwarg.arg == "default_return_value":
+                    # the default stands in for the returned value, so it has
+                    # to fit the return type as resolved for this call site
+                    kwarg_typ = node._metadata["call_return_type"]
+                self.visit(kwarg.value, kwarg_typ)
 
         elif is_type_t(func_type, EventT):
             # event ctors
