@@ -143,11 +143,17 @@ struct P:
 # type, number of getter arguments, value as vyper source, value. some list in
 # each of the literals could also be typed as a static array.
 LIST_CONSTANTS = [
+    ("DynArray[uint256, 3]", 1, "[1, 2]", [1, 2]),
     ("DynArray[uint256, 2][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
     ("DynArray[uint256, 5][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
     ("DynArray[uint256, 2][2][1]", 3, "[[[1, 2], [3, 4]]]", [[[1, 2], [3, 4]]]),
     ("DynArray[String[3], 2][1]", 2, '[["abc", ""]]', [["abc", ""]]),
     ("DynArray[DynArray[uint256, 2], 2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    # the value is an element of a list literal
+    ("DynArray[uint256, 2][2]", 2, "[[[1, 2], [3, 4]]][0]", [[1, 2], [3, 4]]),
+    # a ternary of list literals gets its type from the declaration. a getter
+    # which types the value on its own does not compile (`Ambiguous type`)
+    ("DynArray[uint256, 3][2]", 2, "[[1, 2], [3]] if True else [[4], [5]]", [[1, 2], [3]]),
     # a struct constructor is not folded to a literal, so every use of these
     # constants reads the list of the declaration. next to the getter, a use
     # failed even for a list which is not nested (`assigning P[2] to
@@ -155,6 +161,13 @@ LIST_CONSTANTS = [
     ("DynArray[P, 2]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
     ("DynArray[P, 5]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
     ("DynArray[P, 2][1]", 2, "[[P(a=1), P(a=2)]]", [[(1,), (2,)]]),
+]
+
+# constants of an unbounded type. they are left out where the constant is
+# stored or ABI-encoded into a buffer, which both need a bound.
+UNBOUNDED_LIST_CONSTANTS = [
+    ("DynArray[P, INF]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[DynArray[uint256, 2], INF]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
 ]
 
 
@@ -172,8 +185,13 @@ def check_getter(tx_failed, getter, n_args, value, *index):
         getter(*index, len(value), *padding)
 
 
-@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
-def test_public_list_constant_getter(get_contract, tx_failed, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_getter(
+    get_contract, tx_failed, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
     # the getter returns every element and checks the index against the
     # length, in a contract which also uses the constant
     code = f"""
@@ -191,8 +209,13 @@ def foo() -> {typ}:
     check_getter(tx_failed, c.C, n_args, value)
 
 
-@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
-def test_public_list_constant_return(get_contract, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_return(
+    get_contract, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
     code = f"""
 {STRUCT}
 
@@ -221,8 +244,13 @@ def foo_struct() -> S:
     assert c.foo_struct() == (7, value)
 
 
-@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
-def test_public_list_constant_log(get_contract, get_logs, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_log(
+    get_contract, get_logs, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
     code = f"""
 {STRUCT}
 
@@ -326,3 +354,63 @@ def bar(x: DynArray[uint256, 2][2]) -> bool:
     assert c.foo() == value
     assert c.bar(value) is True
     check_getter(tx_failed, c.C, 2, value)
+
+
+def test_public_list_constant_in_public_constant(get_contract, tx_failed):
+    # `A` is an element of `D`, which declares a wider bound for the inner
+    # lists. neither getter may change the type of the list of `A` for the
+    # other one, or the contract does not compile (e.g. `assigning
+    # DynArray[uint256, 5] to DynArray[uint256, 2]`)
+    code = """
+A: public(constant(DynArray[uint256, 2][2])) = [[1, 2], [3, 4]]
+D: public(constant(DynArray[uint256, 5][2][1])) = [A]
+    """
+    c = get_contract(code)
+
+    check_getter(tx_failed, c.A, 2, [[1, 2], [3, 4]])
+    check_getter(tx_failed, c.D, 3, [[[1, 2], [3, 4]]])
+
+
+def test_public_list_constant_of_used_constant(get_contract, tx_failed):
+    # like above, but `A` is read by a function instead of a getter
+    code = """
+A: constant(DynArray[uint256, 2][2]) = [[1, 2], [3, 4]]
+D: public(constant(DynArray[uint256, 5][2][1])) = [A]
+
+@external
+def foo() -> DynArray[uint256, 2][2]:
+    x: DynArray[uint256, 2][2] = A
+    return x
+    """
+    c = get_contract(code)
+
+    assert c.foo() == [[1, 2], [3, 4]]
+    check_getter(tx_failed, c.D, 3, [[[1, 2], [3, 4]]])
+
+
+def test_public_list_constant_of_constant_element(get_contract, tx_failed):
+    # `C` is an element of `ROWS` and declares a wider bound for its inner
+    # lists. `empty(uint256)` keeps `ROWS` from being folded to a literal.
+    # the getter must not read the inner lists of `ROWS` with the bound of
+    # `C`, which returns 0, 2, 0, 2
+    code = """
+ROWS: constant(DynArray[uint256, 2][2][1]) = [[[empty(uint256), 2], [3, 4]]]
+C: public(constant(DynArray[uint256, 5][2])) = ROWS[0]
+    """
+    c = get_contract(code)
+
+    check_getter(tx_failed, c.C, 2, [[0, 2], [3, 4]])
+
+
+def test_public_list_constant_getter_gas(env, get_contract):
+    # the getter reads one element. it does not pay for the capacity which
+    # the declaration reserves for the inner lists
+    code = """
+C: public(constant(DynArray[uint256, {bound}][2])) = [[11], [12]]
+    """
+    gas = {}
+    for bound in (1, 10000):
+        c = get_contract(code.format(bound=bound))
+        assert c.C(1, 0) == 12
+        gas[bound] = env.last_result.gas_used
+    assert gas[10000] == gas[1]
