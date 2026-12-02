@@ -135,6 +135,18 @@ def foo():
         compile_code(code)
 
 
+def test_public_constant_comparison(get_contract):
+    # the value of a public constant is a comparison
+    code = """
+C: public(constant(bool)) = 1 < 2
+D: public(constant(bool)) = 3 in [1, 2]
+    """
+    c = get_contract(code)
+
+    assert c.C() is True
+    assert c.D() is False
+
+
 STRUCT = """
 struct P:
     a: uint256
