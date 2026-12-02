@@ -10,9 +10,8 @@ _NodeT = TypeVar("_NodeT", bound=vy_ast.VyperNode)
 
 def _copy_node(node: _NodeT) -> _NodeT:
     """
-    Copy a node with its descendants and their folded values. Each node of
-    the copy has the type of the node it is copied from, and none of the
-    other annotations of semantic analysis.
+    Copy a node with its descendants, each with its metadata. The nodes in
+    the metadata (folded values) are copied, the types are shared.
     """
 
     def _copy(value):
@@ -31,14 +30,8 @@ def _copy_node(node: _NodeT) -> _NodeT:
     ret = type(node)(**fields)
     # a folded value has no parent, its module is found through this node
     ret._original_node = node._original_node
-    # a node keeps its type, if it has one (an operator does not). some values
-    # do not have a single type without it, e.g. a ternary of list literals
-    # or a number in a tuple
-    if "type" in node._metadata:
-        ret._metadata["type"] = node._metadata["type"]
-
-    if node.has_folded_value:
-        ret._metadata["folded_value"] = _copy_node(node.get_folded_value())
+    # the types are needed: a number in a tuple has no single type as a literal
+    ret._metadata.update({k: _copy(v) for k, v in node._metadata.items()})
 
     return ret
 
