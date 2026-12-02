@@ -1,8 +1,44 @@
 import copy
+from typing import TypeVar
 
 from vyper import ast as vy_ast
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types.function import ContractFunctionT
+
+_NodeT = TypeVar("_NodeT", bound=vy_ast.VyperNode)
+
+
+def _copy_node(node: _NodeT) -> _NodeT:
+    """
+    Copy a node with its descendants and their folded values. The copy does
+    not have the annotations of semantic analysis.
+    """
+    copies: dict[int, vy_ast.VyperNode] = {}
+
+    def _copy(value):
+        if isinstance(value, vy_ast.VyperNode):
+            copies[id(value)] = _copy_node(value)
+            return copies[id(value)]
+        if isinstance(value, list):
+            return [_copy(i) for i in value]
+        return value
+
+    fields = {k: _copy(getattr(node, k)) for k in node.get_fields()}
+    if isinstance(node, vy_ast.Compare):
+        # the constructor takes these two fields as python's ast has them
+        fields["ops"] = [fields.pop("op")]
+        fields["comparators"] = [fields.pop("right")]
+
+    ret = type(node)(**fields)
+    # the constructor does not add the nodes it is given to the children
+    ret._children = [copies[id(c)] for c in node._children]
+    # a folded value has no parent, it finds its source through this node
+    ret._original_node = node._original_node
+
+    if node.has_folded_value:
+        ret._metadata["folded_value"] = _copy_node(node.get_folded_value())
+
+    return ret
 
 
 # CMC 2024-02-20 NOTE: it may be beneficial to remove this function; it
@@ -30,11 +66,13 @@ def generate_public_variable_getters(vyper_module: vy_ast.Module) -> None:
         return_expr: vy_ast.ExprNode
         # constants just return a value
         if node.is_constant:
-            return_expr = node.value
-            # this node is shared with the declaration, keep its declared type.
-            # a list literal which is indexed is otherwise typed as a static
-            # array, which would also affect the other uses of the constant.
-            return_expr._metadata["possible_types_from_node"] = [node._metadata["type"]]
+            # the getter indexes the value, which types a list literal as a
+            # static array. the other uses of the constant read the type from
+            # the declaration's node, so the getter works on a copy.
+            return_expr = _copy_node(node.value)
+            # the value keeps the type which the declaration gave it. a
+            # ternary of list literals does not have a single type without it.
+            return_expr._metadata["type"] = node.value._metadata["type"]
         else:
             # the base return statement is an `Attribute` node, e.g.
             # `self.<var_name>`. for each input type we wrap it in a
