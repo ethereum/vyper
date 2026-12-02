@@ -10,6 +10,8 @@ from vyper.venom.analysis import (
     DominatorTreeAnalysis,
     LivenessAnalysis,
     MemoryAliasAnalysis,
+    MemSSA,
+    VariableRangeAnalysis,
 )
 from vyper.venom.analysis.readonly_memory_args import ReadonlyMemoryArgsGlobalAnalysis
 from vyper.venom.basicblock import IRInstruction, IRLiteral, IROperand, IRVariable
@@ -66,7 +68,14 @@ class InvokeCopyForwardingBase(IRPass):
 
     def _finish(self, changed: bool) -> None:
         if changed:
+            # Operand rewrites can change pointer provenance, and removing a
+            # copy changes memory defs/uses.
             self.analyses_cache.invalidate_analysis(LivenessAnalysis)
+            self.analyses_cache.invalidate_analysis(DFGAnalysis)
+            self.analyses_cache.invalidate_analysis(BasePtrAnalysis)
+            self.analyses_cache.invalidate_analysis(MemoryAliasAnalysis)
+            self.analyses_cache.invalidate_analysis(MemSSA)
+            self.analyses_cache.invalidate_analysis(VariableRangeAnalysis)
 
     def _is_after(self, copy_inst: IRInstruction, use_inst: IRInstruction) -> bool:
         return self.domtree.is_after(use_inst, copy_inst)
