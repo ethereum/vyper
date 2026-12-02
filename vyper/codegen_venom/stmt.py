@@ -20,8 +20,7 @@ from vyper.codegen_venom.abi import (
 )
 from vyper.codegen_venom.arithmetic import apply_binop
 from vyper.exceptions import CodegenPanic, CompilerPanic, TypeCheckFailure, tag_exceptions
-from vyper.semantics.analysis.local import contains_writeable_call
-from vyper.semantics.analysis.utils import get_expr_writes
+from vyper.semantics.analysis.local import contains_writeable_call, get_expr_writes_with_overrides
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import (
     VyperType,
@@ -349,7 +348,7 @@ class Stmt:
         # GHSA-4w26-8p97-f4jp: the target is computed and bounds-checked
         # before the RHS. Reject an RHS which could invalidate a complex
         # variable used to derive that target.
-        rhs_writes = {access.variable for access in get_expr_writes(right_node)}
+        rhs_writes = {access.variable for access in get_expr_writes_with_overrides(right_node)}
         for var in get_referenced_variables(target):
             if var.typ._is_prim_word:
                 continue

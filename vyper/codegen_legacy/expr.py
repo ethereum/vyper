@@ -42,7 +42,7 @@ from vyper.exceptions import (
     UnimplementedException,
     tag_exceptions,
 )
-from vyper.semantics.analysis.utils import get_expr_writes
+from vyper.semantics.analysis.local import get_expr_writes_with_overrides
 from vyper.semantics.types import (
     AddressT,
     BoolT,
@@ -85,7 +85,7 @@ class Expr:
             self.ir_node = fn()
             assert isinstance(self.ir_node, IRnode), self.ir_node
 
-        writes = set(access.variable for access in get_expr_writes(self.expr))
+        writes = set(access.variable for access in get_expr_writes_with_overrides(self.expr))
         self.ir_node._writes = writes
 
         self.ir_node.annotation = self.expr.get("node_source_code")
