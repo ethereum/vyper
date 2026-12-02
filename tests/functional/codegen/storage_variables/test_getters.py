@@ -142,20 +142,20 @@ struct P:
 
 # type, number of getter arguments, value as vyper source, value. some list in
 # each of the literals could also be typed as a static array.
-list_constants = pytest.mark.parametrize(
-    "typ,n_args,source,value",
-    [
-        ("DynArray[uint256, 2][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
-        ("DynArray[uint256, 5][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
-        ("DynArray[uint256, 2][2][1]", 3, "[[[1, 2], [3, 4]]]", [[[1, 2], [3, 4]]]),
-        ("DynArray[String[3], 2][1]", 2, '[["abc", ""]]', [["abc", ""]]),
-        ("DynArray[DynArray[uint256, 2], 2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
-        # struct constructors are not folded
-        ("DynArray[P, 2]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
-        ("DynArray[P, 5]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
-        ("DynArray[P, 2][1]", 2, "[[P(a=1), P(a=2)]]", [[(1,), (2,)]]),
-    ],
-)
+LIST_CONSTANTS = [
+    ("DynArray[uint256, 2][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    ("DynArray[uint256, 5][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    ("DynArray[uint256, 2][2][1]", 3, "[[[1, 2], [3, 4]]]", [[[1, 2], [3, 4]]]),
+    ("DynArray[String[3], 2][1]", 2, '[["abc", ""]]', [["abc", ""]]),
+    ("DynArray[DynArray[uint256, 2], 2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    # a struct constructor is not folded to a literal, so every use of these
+    # constants reads the list of the declaration. next to the getter, a use
+    # failed even for a list which is not nested (`assigning P[2] to
+    # DynArray[P, 2]`), where a list of literals worked.
+    ("DynArray[P, 2]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[P, 5]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[P, 2][1]", 2, "[[P(a=1), P(a=2)]]", [[(1,), (2,)]]),
+]
 
 
 def check_getter(tx_failed, getter, n_args, value, *index):
@@ -172,8 +172,27 @@ def check_getter(tx_failed, getter, n_args, value, *index):
         getter(*index, len(value), *padding)
 
 
-@list_constants
-def test_public_list_constant_return(get_contract, tx_failed, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_getter(get_contract, tx_failed, typ, n_args, source, value):
+    # the getter returns every element and checks the index against the
+    # length, in a contract which also uses the constant
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo() -> {typ}:
+    return C
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_return(get_contract, typ, n_args, source, value):
     code = f"""
 {STRUCT}
 
@@ -200,11 +219,10 @@ def foo_struct() -> S:
     assert c.foo() == value
     assert c.foo_tuple() == (7, value)
     assert c.foo_struct() == (7, value)
-    check_getter(tx_failed, c.C, n_args, value)
 
 
-@list_constants
-def test_public_list_constant_log(get_contract, get_logs, tx_failed, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_log(get_contract, get_logs, typ, n_args, source, value):
     code = f"""
 {STRUCT}
 
@@ -224,11 +242,10 @@ def foo():
     (event,) = get_logs(c, "E")
     assert event.args.a == 7
     assert event.args.b == value
-    check_getter(tx_failed, c.C, n_args, value)
 
 
-@list_constants
-def test_public_list_constant_abi_encode(get_contract, tx_failed, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_abi_encode(get_contract, typ, n_args, source, value):
     code = f"""
 {STRUCT}
 
@@ -256,11 +273,10 @@ def same_hash(x: {typ}) -> bool:
     assert c.encode() == expected
     assert c.encoded_length() == len(expected)
     assert c.same_hash(value) is True
-    check_getter(tx_failed, c.C, n_args, value)
 
 
-@list_constants
-def test_public_list_constant_variable(get_contract, tx_failed, typ, n_args, source, value):
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_variable(get_contract, typ, n_args, source, value):
     code = f"""
 {STRUCT}
 
@@ -281,8 +297,8 @@ def bar() -> {typ}:
     c = get_contract(code)
 
     assert c.foo() == value
-    assert c.bar() == value
-    check_getter(tx_failed, c.C, n_args, value)
+    stored = c.bar()
+    assert stored == value
 
 
 @pytest.mark.parametrize("exports", ("lib1.C", "lib1.__interface__"))
