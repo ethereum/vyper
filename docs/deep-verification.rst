@@ -46,7 +46,7 @@ Together they provide the mathematical foundation against which source-level and
 Current Status
 ==============
 
-Source-level verification on Vyper contracts and libraries is available today. Compiler verification (the critical link that connects source semantics to deployed bytecode) is in active development, with substantial proof engineering already underway.
+Source-level verification on Vyper contracts and libraries is available today. Compiler verification (the link that connects source semantics to deployed bytecode) now has a machine-checked proof by `Sequent <https://sequent.inc/news/vyper-compiler-proof/>`__ for a HOL4 definition of the Vyper v0.5.0b1 compiler at ``-O1`` (the default is ``-O2``), including contracts with imports and exports (`theorem statements <https://sequent.inc/research/vyper-compiler/>`__).
 
 No complete deep verification pipeline exists yet for any widely deployed smart-contract language. Vyper is one of the places where the pieces are actively being assembled, and the stack is already in place for meaningful source-level work.
 
