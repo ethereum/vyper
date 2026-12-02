@@ -1656,7 +1656,8 @@ class VenomCodegenContext:
                 offset += member.storage_size_in_words
 
     # a loop of zero stores is smaller than unrolled ones from 6 words at a
-    # fixed slot (2 bytes larger at 5 words, 2 bytes smaller at 6)
+    # fixed slot (2 bytes larger at 5 words, 2 bytes smaller at 6). at a
+    # computed slot it is already smaller at 5; 6 is used for both
     _CLEAR_LOOP_MIN_WORDS = 6
 
     def _clear_slot_words(self, dst: Ptr, words: int) -> None:
