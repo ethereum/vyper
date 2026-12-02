@@ -13,12 +13,10 @@ def _copy_node(node: _NodeT) -> _NodeT:
     Copy a node with its descendants and their folded values. The copy does
     not have the annotations of semantic analysis.
     """
-    copies: dict[int, vy_ast.VyperNode] = {}
 
     def _copy(value):
         if isinstance(value, vy_ast.VyperNode):
-            copies[id(value)] = _copy_node(value)
-            return copies[id(value)]
+            return _copy_node(value)
         if isinstance(value, list):
             return [_copy(i) for i in value]
         return value
@@ -30,9 +28,7 @@ def _copy_node(node: _NodeT) -> _NodeT:
         fields["comparators"] = [fields.pop("right")]
 
     ret = type(node)(**fields)
-    # the constructor does not add the nodes it is given to the children
-    ret._children = [copies[id(c)] for c in node._children]
-    # a folded value has no parent, it finds its source through this node
+    # a folded value has no parent, its module is found through this node
     ret._original_node = node._original_node
 
     if node.has_folded_value:
