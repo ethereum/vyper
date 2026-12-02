@@ -365,3 +365,18 @@ D: public(constant(DynArray[uint256, 5][2][1])) = [A]
 
     check_getter(tx_failed, c.A, 2, [[1, 2], [3, 4]])
     check_getter(tx_failed, c.D, 3, [[[1, 2], [3, 4]]])
+
+
+def test_public_constant_member_of_tuple_in_list(get_contract, tx_failed):
+    # the value of each constant is a member of a tuple which is read from a
+    # list literal. the number in the tuple does not have a single type as a
+    # literal, it has the type which the declaration of `X` gave it.
+    code = """
+X: constant((uint256, DynArray[uint256, 2])) = (1, [7, 8])
+A: public(constant(uint256)) = [X][0][0]
+C: public(constant(DynArray[uint256, 2])) = [X][0][1]
+    """
+    c = get_contract(code)
+
+    assert c.A() == 1
+    check_getter(tx_failed, c.C, 1, [7, 8])
