@@ -10,8 +10,9 @@ _NodeT = TypeVar("_NodeT", bound=vy_ast.VyperNode)
 
 def _copy_node(node: _NodeT) -> _NodeT:
     """
-    Copy a node with its descendants and their folded values. The copy does
-    not have the annotations of semantic analysis.
+    Copy a node with its descendants and their folded values. Each node of
+    the copy has the type of the node it is copied from, and none of the
+    other annotations of semantic analysis.
     """
 
     def _copy(value):
@@ -30,6 +31,11 @@ def _copy_node(node: _NodeT) -> _NodeT:
     ret = type(node)(**fields)
     # a folded value has no parent, its module is found through this node
     ret._original_node = node._original_node
+    # a node keeps its type, if it has one (an operator does not). some values
+    # do not have a single type without it, e.g. a ternary of list literals
+    # or a number in a tuple
+    if "type" in node._metadata:
+        ret._metadata["type"] = node._metadata["type"]
 
     if node.has_folded_value:
         ret._metadata["folded_value"] = _copy_node(node.get_folded_value())
@@ -66,9 +72,6 @@ def generate_public_variable_getters(vyper_module: vy_ast.Module) -> None:
             # static array. the other uses of the constant read the type from
             # the declaration's node, so the getter works on a copy.
             return_expr = _copy_node(node.value)
-            # the value keeps the type which the declaration gave it. a
-            # ternary of list literals does not have a single type without it.
-            return_expr._metadata["type"] = node.value._metadata["type"]
         else:
             # the base return statement is an `Attribute` node, e.g.
             # `self.<var_name>`. for each input type we wrap it in a
