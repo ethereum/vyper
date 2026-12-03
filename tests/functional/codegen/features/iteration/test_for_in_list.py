@@ -1149,6 +1149,38 @@ def get_seen() -> DynArray[uint256, 8]:
     assert c.get_seen() == [1]
 
 
+def test_iterator_modified_directly_by_module_init(get_contract, make_input_bundle):
+    # a module's `__init__` pops the array the loop iterates
+    lib = """
+array: public(DynArray[uint256, 8])
+
+@deploy
+def __init__():
+    self.array.pop()
+    """
+    main = """
+import lib
+
+initializes: lib
+
+seen: public(DynArray[uint256, 8])
+
+@deploy
+def __init__():
+    lib.array = [1, 2, 3]
+    for i: uint256 in lib.array:
+        self.seen.append(i)
+        lib.__init__()
+
+@external
+def get_seen() -> DynArray[uint256, 8]:
+    return self.seen
+    """
+    input_bundle = make_input_bundle({"lib.vy": lib})
+    c = get_contract(main, input_bundle=input_bundle)
+    assert c.get_seen() == [1, 2]
+
+
 def test_iterator_reentrant_append(get_contract):
     # elements appended by a re-entrant call are not iterated: the loop
     # stops at the length the array had when it started

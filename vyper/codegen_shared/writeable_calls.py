@@ -17,7 +17,7 @@ def _called_internal_functions(node: vy_ast.VyperNode) -> set:
     ret = set()
     for call in node.get_descendants(vy_ast.Call, include_self=True):
         func_t = call.func._metadata.get("type")
-        if isinstance(func_t, ContractFunctionT) and (func_t.is_internal or func_t.is_constructor):
+        if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
             ret.add(func_t.get_concrete_override())
     return ret
 
@@ -35,6 +35,9 @@ def _emits_writeable_call(node: vy_ast.VyperNode) -> bool:
             if func_t.get_mutability_at_call_site(call) > StateMutability.VIEW:
                 return True
         elif isinstance(func_t, (Send, _CreateBase)):
+            return True
+        elif isinstance(func_t, ContractFunctionT) and func_t.is_constructor:
+            # a module's `__init__` can write the module's state directly
             return True
 
     return False
