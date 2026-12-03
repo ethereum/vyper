@@ -157,6 +157,13 @@ def _to_node(obj, parent):
     return obj
 
 
+def _copy_tree(value):
+    # if value is a Vyper node, copy it
+    if isinstance(value, VyperNode):
+        return value._copy_tree()
+    return value
+
+
 def _to_dict(value):
     # if value is a Vyper node, convert to a dict
     if isinstance(value, VyperNode):
@@ -435,6 +442,30 @@ class VyperNode:
         node._original_node = self
 
         self._metadata["folded_value"] = node
+
+    def _copy_tree(self) -> "VyperNode":
+        """
+        Copy this node and the nodes below it. The copies keep their original
+        node, but not the results of analysis (`_metadata`, `_expr_info`).
+
+        `copy.deepcopy` cannot be used for this: it also copies the nodes
+        which a node refers to (its parent, its original node), and with
+        them the whole module.
+        """
+        fields = {}
+        for name in self.get_fields():
+            if not hasattr(self, name):
+                continue
+            value = getattr(self, name)
+            if isinstance(value, list):
+                value = [_copy_tree(i) for i in value]
+            else:
+                value = _copy_tree(value)
+            fields[name] = value
+
+        ret = type(self)(**fields)
+        ret._original_node = self._original_node
+        return ret
 
     def get_original_node(self) -> "VyperNode":
         return self._original_node or self
