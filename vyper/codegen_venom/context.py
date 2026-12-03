@@ -1633,26 +1633,33 @@ class VenomCodegenContext:
             slot, buf, word_count, self.builder.sload, self.builder.mstore, 1, 32, "s2m"
         )
 
-    def clear_storage_slots(self, dst: Ptr, typ: VyperType) -> None:
-        """Write empty(typ) in place, preserving the data slots of empty sequences."""
-        assert dst.location in (DataLocation.STORAGE, DataLocation.TRANSIENT), dst.location
+    def store_empty(self, dst: Ptr, typ: VyperType) -> None:
+        """Write empty(typ) to `dst` in place.
+
+        A Bytestring or DynArray has only its length word zeroed, in any
+        location, so its data keeps its contents. Any other type is walked
+        by its storage layout and must be in storage or transient storage.
+        """
         if has_length_word(typ):
             self.ptr_store(dst, IRLiteral(0))
-        elif not typ.abi_type.is_dynamic():
+            return
+
+        assert dst.location in (DataLocation.STORAGE, DataLocation.TRANSIENT), dst.location
+        if not typ.abi_type.is_dynamic():
             self._clear_slot_words(dst, typ.storage_size_in_words)
         elif isinstance(typ, SArrayT):
             stride = IRLiteral(typ.value_type.storage_size_in_words)
 
             def clear_element(i: IRVariable) -> None:
                 elem = self.add_offset(dst, self.builder.mul(i, stride))
-                self.clear_storage_slots(elem, typ.value_type)
+                self.store_empty(elem, typ.value_type)
 
             self.emit_counted_loop(IRLiteral(typ.count), clear_element, "clear_elements")
         else:
             assert isinstance(typ, (StructT, TupleT))
             offset = 0
             for member in typ.tuple_members():
-                self.clear_storage_slots(self.add_offset(dst, offset), member)
+                self.store_empty(self.add_offset(dst, offset), member)
                 offset += member.storage_size_in_words
 
     # a loop of zero stores is smaller than unrolled ones from 6 words at a

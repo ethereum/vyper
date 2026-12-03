@@ -172,24 +172,18 @@ class Stmt:
             self._assign_pointer_cell(target, src, target_typ)
             return
 
-        # Special case: empty Bytestring/DynArray assignment — just zero the
-        # length word.
-        if has_length_word(target_typ) and self._is_empty_value(node.value):
-            dst_ptr = self._get_target_ptr(target)
-            self.ctx.ptr_store(dst_ptr, IRLiteral(0))
-            return
-
-        # empty(T) into a storage or transient aggregate: zero its words in
-        # place instead of building a zeroed buffer and copying it.
-        # clear_storage_slots walks the storage layout, so memory targets
-        # take the generic path below.
-        if (
+        # Special case: an empty value is written in place instead of being
+        # built in a buffer and copied. A Bytestring or DynArray only needs
+        # its length word zeroed. An aggregate is cleared in storage and
+        # transient storage; store_empty walks the storage layout, so in
+        # memory it takes the generic path below.
+        writes_in_place = has_length_word(target_typ) or (
             isinstance(target_typ, (StructT, TupleT, SArrayT))
-            and self._is_empty_value(node.value)
             and target._expr_info.location in (DataLocation.STORAGE, DataLocation.TRANSIENT)
-        ):
+        )
+        if writes_in_place and self._is_empty_value(node.value):
             dst_ptr = self._get_target_ptr(target)
-            self.ctx.clear_storage_slots(dst_ptr, target_typ)
+            self.ctx.store_empty(dst_ptr, target_typ)
             return
 
         # IMPORTANT: Evaluate RHS first, then compute LHS target pointer.
