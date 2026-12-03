@@ -2126,52 +2126,53 @@ class Uint2Str(BuiltinFunctionT):
         return_t = self.fetch_call_return(expr)
         n_digits = return_t.maxlen
 
-        with args[0].cache_when_complex("val") as (b1, val):
-            buf = context.new_internal_variable(return_t)
+        # `val` is clobbered with `set` below, so always bind it to a fresh
+        # variable. `cache_when_complex` would inline cheap args (literals,
+        # `calldatasize`, `callvalue`), and `set` on those is invalid.
+        val = IRnode.from_list(context.fresh_varname("uint2str_val"), typ=args[0].typ)
+        buf = context.new_internal_variable(return_t)
 
-            i = IRnode.from_list(context.fresh_varname("uint2str_i"), typ=UINT256_T)
+        i = IRnode.from_list(context.fresh_varname("uint2str_i"), typ=UINT256_T)
 
-            ret = ["repeat", i, 0, n_digits + 1, n_digits + 1]
+        ret = ["repeat", i, 0, n_digits + 1, n_digits + 1]
 
-            body = [
-                "seq",
-                [
-                    "if",
-                    ["eq", val, 0],
-                    # clobber val, and return it as a pointer
-                    [
-                        "seq",
-                        ["mstore", ["sub", add_ofst(buf, n_digits), i], i],
-                        ["set", val, ["sub", add_ofst(buf, n_digits), i]],
-                        "break",
-                    ],
-                    [
-                        "seq",
-                        [
-                            "mstore",
-                            ["sub", add_ofst(buf, n_digits), i],
-                            ["add", 48, ["mod", val, 10]],
-                        ],
-                        ["set", val, ["div", val, 10]],
-                    ],
-                ],
-            ]
-            ret.append(body)
-
-            # "0" has hex representation 0x00..0130..00
-            # if (val == 0) {
-            #   return "0"
-            # } else {
-            #   do the loop
-            # }
-            ret = [
+        body = [
+            "seq",
+            [
                 "if",
                 ["eq", val, 0],
-                ["seq", ["mstore", add_ofst(buf, 1), ord("0")], ["mstore", buf, 1], buf],
-                ["seq", ret, val],
-            ]
+                # clobber val, and return it as a pointer
+                [
+                    "seq",
+                    ["mstore", ["sub", add_ofst(buf, n_digits), i], i],
+                    ["set", val, ["sub", add_ofst(buf, n_digits), i]],
+                    "break",
+                ],
+                [
+                    "seq",
+                    ["mstore", ["sub", add_ofst(buf, n_digits), i], ["add", 48, ["mod", val, 10]]],
+                    ["set", val, ["div", val, 10]],
+                ],
+            ],
+        ]
+        ret.append(body)
 
-            return b1.resolve(IRnode.from_list(ret, location=MEMORY, typ=return_t))
+        # "0" has hex representation 0x00..0130..00
+        # if (val == 0) {
+        #   return "0"
+        # } else {
+        #   do the loop
+        # }
+        ret = [
+            "if",
+            ["eq", val, 0],
+            ["seq", ["mstore", add_ofst(buf, 1), ord("0")], ["mstore", buf, 1], buf],
+            ["seq", ret, val],
+        ]
+
+        ret = ["with", val, args[0], ret]
+
+        return IRnode.from_list(ret, location=MEMORY, typ=return_t)
 
 
 class Sqrt(BuiltinFunctionT):
