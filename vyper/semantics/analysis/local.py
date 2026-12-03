@@ -176,6 +176,8 @@ def _get_expr_accesses_with_overrides(node: vy_ast.VyperNode, kind: str) -> Orde
             callee = func_t.get_concrete_override()
             for fn_t in (callee, *callee.reachable_internal_functions):
                 for s in getattr(fn_t, f"get_variable_{kind}")():
+                    # all calls to a function share its locals: keeping them
+                    # would reject e.g. `self.f()[self.f()[0]]`
                     if s.variable.is_state_variable():
                         ret.add(s)
     for c in node._children:
