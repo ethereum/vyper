@@ -1189,6 +1189,7 @@ def helper(x: uint256):
 @external
 def test():
     for x: uint256 in self.array:
+        self.m[x] = 1
         {body}
 """
 
@@ -1196,7 +1197,6 @@ def test():
 @pytest.mark.parametrize(
     "body,reloads",
     [
-        ("self.m[x] = 1", False),
         ("self.helper(x)", False),
         ("extcall A(self).f()", True),
         ("raw_call(self, b'', is_static_call=True)", False),

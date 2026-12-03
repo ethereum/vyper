@@ -2655,3 +2655,74 @@ def foo(flag: bool) -> Bytes[3]:
     c = get_contract(code)
     assert c.foo(False) == b"one"
     assert c.foo(True) == b"two"
+
+
+def test_inf_bytes_calldata_checks_before_copy(env, get_contract, tx_failed, no_inlining_settings):
+    # the internal calls are ordered after the checks of `x`'s calldata
+    # encoding, which must still run before `x` is copied to memory: a huge
+    # length must revert, not run out of gas expanding memory.
+    code = """
+@internal
+def _g() -> uint256:
+    return 7
+
+@internal
+def _f(x: Bytes[INF], m: uint256) -> uint256:
+    return len(x) + m
+
+@external
+def foo(x: Bytes[INF]) -> uint256:
+    return self._f(x, self._g())
+    """
+    c = get_contract(code, compiler_settings=no_inlining_settings)
+    assert c.foo(b"cat") == 10
+
+    data = c.foo.method_id + abi_encode("(uint256,uint256)", (32, 2**64))
+    with tx_failed(ExecutionReverted):
+        env.message_call(c.address, data=data, gas=1_000_000)
+
+
+@pytest.mark.parametrize("val", [b"", b"\x01", b"\xff", b"\x80" + b"\x00" * 3])
+def test_inf_bytes_convert_to_word_types(get_contract, val):
+    # an empty value converts like an empty bounded bytestring
+    code = """
+@external
+def to_bool(x: Bytes[INF]) -> bool:
+    return convert(x, bool)
+
+@external
+def to_uint256(x: Bytes[INF]) -> uint256:
+    return convert(x, uint256)
+
+@external
+def to_int256(x: Bytes[INF]) -> int256:
+    return convert(x, int256)
+
+@external
+def to_decimal(x: Bytes[INF]) -> decimal:
+    return convert(x, decimal)
+
+@external
+def to_bytes32(x: Bytes[INF]) -> bytes32:
+    return convert(x, bytes32)
+
+@external
+def to_bytes4(x: Bytes[INF]) -> bytes4:
+    return convert(x, bytes4)
+
+@external
+def str_to_bool(x: String[INF]) -> bool:
+    return convert(x, bool)
+    """
+    c = get_contract(code)
+    as_uint = int.from_bytes(val, "big")
+    as_int = int.from_bytes(val, "big", signed=True)
+    assert c.to_bool(val) is (as_uint != 0)
+    assert c.to_uint256(val) == as_uint
+    assert c.to_int256(val) == as_int
+    # the raw decimal value, in units of 10**-10
+    assert c.to_decimal(val) == as_int
+    assert c.to_bytes32(val) == val.ljust(32, b"\x00")
+    assert c.to_bytes4(val) == val.ljust(4, b"\x00")
+    if val.isascii():
+        assert c.str_to_bool(val.decode()) is (as_uint != 0)
