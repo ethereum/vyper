@@ -446,7 +446,8 @@ class VyperNode:
     def _copy_tree(self) -> "VyperNode":
         """
         Copy this node and the nodes below it. The copies keep their original
-        node, but not the results of analysis (`_metadata`, `_expr_info`).
+        node, but not the results of analysis (`_metadata`, `_expr_info`),
+        which depend on where a node is used.
 
         `copy.deepcopy` cannot be used for this: it also copies the nodes
         which a node refers to (its parent, its original node), and with
@@ -465,6 +466,9 @@ class VyperNode:
 
         ret = type(self)(**fields)
         ret._original_node = self._original_node
+        # a place for the results which only depend on the contents of a
+        # node. they hold for all of its copies (cf. `_TypeSynthesizer.visit`)
+        ret._metadata["content_cache"] = self._metadata.setdefault("content_cache", {})
         return ret
 
     def get_original_node(self) -> "VyperNode":
