@@ -449,13 +449,14 @@ class VyperNode:
         node, but not the results of analysis (`_metadata`, `_expr_info`),
         which depend on where a node is used.
 
-        `copy.deepcopy` cannot be used for this: it also copies the nodes
-        which a node refers to (its parent, its original node), and with
-        them the whole module.
+        Unlike `copy.deepcopy`, this does not follow the references of a
+        node to its parent and to its original node, which reach the whole
+        module.
         """
         fields = {}
         for name in self.get_fields():
             if not hasattr(self, name):
+                # e.g. a folded `Dict` has no `keys`
                 continue
             value = getattr(self, name)
             if isinstance(value, list):
