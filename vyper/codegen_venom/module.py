@@ -20,6 +20,7 @@ import vyper.ast as vy_ast
 from vyper.codegen_shared import jumptable_utils
 from vyper.codegen_shared.function_info import (
     EntryPointInfo,
+    IDGenerator,
     _FuncIRInfo,
     is_constructor,
     is_fallback,
@@ -63,29 +64,6 @@ def _get_constancy(func_t: ContractFunctionT) -> Constancy:
     if func_t.mutability in (StateMutability.VIEW, StateMutability.PURE):
         return Constancy.Constant
     return Constancy.Mutable
-
-
-class IDGenerator:
-    """
-    Assign unique IDs to functions.
-
-    Semantic analysis can assign IDs before deploy/runtime lowering. Preserve
-    existing IDs so metadata and cross-pass function references remain stable.
-    """
-
-    def __init__(self, module_t: ModuleT | None = None):
-        ids = []
-        if module_t is not None:
-            ids = [fn_t._function_id for fn_t in module_t.reachable_functions]
-            ids = [fn_id for fn_id in ids if fn_id is not None]
-        self._id = max(ids, default=-1) + 1
-
-    def ensure_id(self, fn_t: ContractFunctionT) -> None:
-        if fn_t._function_id is None:
-            fn_t._function_id = self._id
-            self._id += 1
-        else:
-            self._id = max(self._id, fn_t._function_id + 1)
 
 
 def _init_ir_info(func_t: ContractFunctionT) -> None:

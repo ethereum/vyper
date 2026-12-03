@@ -1,4 +1,5 @@
 import contextlib
+import itertools
 import json
 import sys
 import warnings
@@ -754,3 +755,55 @@ def baz() -> uint8:
             continue
         with pytest.raises(ValueError):
             compile_files([file], [f])
+
+
+# GH 5463: functions in builtin modules like `math` are shared across
+# compilations in the same process, so ids assigned to them while compiling
+# one file leak into the next one. a local function with the same name and
+# signature as a stdlib function must not get the same id (and label).
+_STDLIB_CLASH_SOURCES = {
+    "a.vy": """
+import math
+
+@external
+def f(x: uint256) -> uint256:
+    return math.isqrt(x)
+    """,
+    "c0.vy": """
+import math
+
+@external
+def f(x: uint256) -> uint256:
+    return math.isqrt(x) + self.isqrt(x)
+
+@internal
+def isqrt(x: uint256) -> uint256:
+    return x
+    """,
+    "c1.vy": """
+import math
+
+@external
+def f(x: uint256, y: decimal) -> decimal:
+    return math.sqrt(y) + self.sqrt(y) + convert(math.isqrt(x), decimal)
+
+@internal
+def sqrt(x: decimal) -> decimal:
+    return x
+    """,
+}
+
+
+@pytest.mark.parametrize("file_names", itertools.permutations(_STDLIB_CLASH_SOURCES), ids="-".join)
+def test_stdlib_function_name_clash_multi_file(
+    file_names, chdir_tmp_path, make_file, compiler_settings
+):
+    for file_name, source in _STDLIB_CLASH_SOURCES.items():
+        make_file(file_name, source)
+
+    together = compile_files(list(file_names), ["bytecode"], settings=compiler_settings)
+
+    for file_name in file_names:
+        alone = compile_files([file_name], ["bytecode"], settings=compiler_settings)
+        path = PurePath(file_name)
+        assert together[path]["bytecode"] == alone[path]["bytecode"]

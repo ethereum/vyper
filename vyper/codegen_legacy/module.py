@@ -11,6 +11,7 @@ from vyper.codegen_legacy.function_definitions import (
 from vyper.codegen_legacy.ir_node import IRnode
 from vyper.codegen_shared import jumptable_utils
 from vyper.codegen_shared.function_info import (
+    IDGenerator,
     is_constructor,
     is_fallback,
     is_internal,
@@ -20,16 +21,6 @@ from vyper.compiler.settings import _is_debug_mode
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types.module import ModuleT
 from vyper.utils import OrderedSet, method_id_int
-
-
-class IDGenerator:
-    def __init__(self):
-        self._id = 0
-
-    def ensure_id(self, fn_t):
-        if fn_t._function_id is None:
-            fn_t._function_id = self._id
-            self._id += 1
 
 
 def _is_payable(func_ast):
@@ -395,7 +386,7 @@ def _selector_section_linear(external_functions, module_t):
 # take a ModuleT, and generate the runtime and deploy IR
 def generate_ir_for_module(module_t: ModuleT) -> tuple[IRnode, IRnode]:
     # order functions so that each function comes after all of its callees
-    id_generator = IDGenerator()
+    id_generator = IDGenerator(module_t)
     runtime_reachable = runtime_reachable_functions(module_t, id_generator)
 
     function_defs = [fn_t.ast_def for fn_t in runtime_reachable]
