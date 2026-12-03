@@ -321,7 +321,9 @@ class Stmt:
             if (
                 isinstance(iter_list.typ, DArrayT)
                 and iter_list.location.word_addressable
-                and any(contains_writeable_call(stmt) for stmt in self.stmt.body)
+                and any(
+                    contains_writeable_call(stmt, include_unchecked=True) for stmt in self.stmt.body
+                )
             ):
                 cur_len = get_dyn_array_count(iter_list)
                 body = ["seq", ["if", ["ge", i, cur_len], "break"], body]

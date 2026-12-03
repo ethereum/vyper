@@ -786,7 +786,7 @@ class Stmt:
         if (
             isinstance(array_typ, DArrayT)
             and is_slot_addressed
-            and any(contains_writeable_call(stmt) for stmt in node.body)
+            and any(contains_writeable_call(stmt, include_unchecked=True) for stmt in node.body)
         ):
             cur_length = self.ctx.load_word(array, location)
             in_bounds = self.builder.lt(index_var, cur_length)

@@ -1181,6 +1181,40 @@ def get_seen() -> DynArray[uint256, 8]:
     assert c.get_seen() == [1, 2]
 
 
+def test_iterator_modified_by_abstract_override(get_contract, make_input_bundle):
+    # the override of an `@abstract` function pops the array the loop iterates
+    abstract_m = """
+@abstract
+def hook(): ...
+
+def run():
+    self.hook()
+    """
+    main = """
+import abstract_m
+
+initializes: abstract_m
+
+array: DynArray[uint256, 8]
+
+@override(abstract_m)
+def hook():
+    self.array.pop()
+
+@external
+def test() -> DynArray[uint256, 8]:
+    self.array = [1, 2, 3, 4]
+    seen: DynArray[uint256, 8] = []
+    for i: uint256 in self.array:
+        seen.append(i)
+        abstract_m.run()
+    return seen
+    """
+    input_bundle = make_input_bundle({"abstract_m.vy": abstract_m})
+    c = get_contract(main, input_bundle=input_bundle)
+    assert c.test() == [1, 2]
+
+
 def test_iterator_reentrant_append(get_contract):
     # elements appended by a re-entrant call are not iterated: the loop
     # stops at the length the array had when it started
@@ -1218,6 +1252,10 @@ m: HashMap[uint256, uint256]
 def helper(x: uint256):
     self.m[x] = 1
 
+@internal
+def notify():
+    extcall A(self).f()
+
 @external
 def test():
     for x: uint256 in self.array:
@@ -1234,6 +1272,9 @@ def test():
         ("raw_call(self, b'', is_static_call=True)", False),
         ("raw_call(self, b'')", True),
         ("raw_call(self, b'', is_static_call=False)", True),
+        ("self.notify()", True),
+        ("send(self, 0)", True),
+        ("a: address = create_minimal_proxy_to(self)", True),
     ],
 )
 def test_iterator_length_reload_only_with_call(body, reloads, compiler_settings):
