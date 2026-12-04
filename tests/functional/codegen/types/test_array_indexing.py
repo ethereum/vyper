@@ -3,7 +3,7 @@
 import pytest
 
 from vyper import compile_code
-from vyper.exceptions import CompilerPanic, InvalidOperation, StructureException, TypeCheckFailure
+from vyper.exceptions import InvalidOperation, StructureException, TypeCheckFailure
 
 _WRITE_MSG = "Index writes a variable that the indexed value reads"
 _CALL_MSG = "Index makes an external call, which may modify the indexed array"
@@ -315,13 +315,8 @@ _MEMBER_CALLS = ["append(5)", "pop()"]
     "call,expected",
     [("append(5)", [[[7, 5], [8]], [[9], [2]]]), ("pop()", [[[], [8]], [[9], [2]]])],
 )
-def test_array_index_overlap_member_call_target(
-    get_contract, request, experimental_codegen, call, expected
-):
-    # a precompile call can't modify `x`; legacy codegen still rejects any
-    # call in the index (GH issue 5455)
-    if not experimental_codegen:
-        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="GH issue 5455"))
+def test_array_index_overlap_member_call_target(get_contract, call, expected):
+    # a precompile call can't modify `x`
     code = f"""
 @external
 def foo() -> DynArray[DynArray[DynArray[uint256, 3], 3], 3]:

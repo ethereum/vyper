@@ -4,7 +4,6 @@ from vyper import compile_code
 from vyper.compiler.settings import Settings
 from vyper.exceptions import (
     ArrayIndexException,
-    CompilerPanic,
     ImmutableViolation,
     InvalidOperation,
     MemoryAllocationException,
@@ -475,11 +474,8 @@ def foo() -> uint256:
         "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=True), uint256)]",
     ],
 )
-def test_index_static_call_compiles(request, experimental_codegen, expr):
-    # a static call can't modify `self.d`; legacy codegen still rejects any
-    # call in the index (GH issue 5455)
-    if not experimental_codegen:
-        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="GH issue 5455"))
+def test_index_static_call_compiles(expr):
+    # a static call can't modify `self.d`
     code = f"""
 interface Target:
     def f() -> uint256: view
@@ -521,22 +517,16 @@ def foo() -> uint256:
     """,
     ],
 )
-def test_index_overlap_compiles(request, experimental_codegen, code):
-    # legacy codegen counts a callee's locals and any call as an overlap
-    # (GH issue 5455)
-    if not experimental_codegen:
-        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="GH issue 5455"))
+def test_index_overlap_compiles(code):
     compile_code(code)
 
 
 # both pipelines are pinned explicitly, since the venom CI entries all run a
 # post-cancun evm version
 @pytest.mark.parametrize("experimental", [True, False])
-def test_index_identity_copy_compiles_pre_cancun(request, experimental):
-    # before cancun, legacy copies `x` with the identity precompile and counts
-    # it as a call in the index (GH issue 5455)
-    if not experimental:
-        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic, reason="GH issue 5455"))
+def test_index_identity_copy_compiles_pre_cancun(experimental):
+    # before cancun, legacy copies `x` with the identity precompile, a static
+    # call in the index
     code = """
 d: DynArray[uint256, 4]
 

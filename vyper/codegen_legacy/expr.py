@@ -23,7 +23,6 @@ from vyper.codegen_legacy.core import (
     make_setter,
     pop_dyn_array,
     potential_overlap,
-    read_write_overlap,
     sar,
     shl,
     shr,
@@ -364,8 +363,6 @@ class Expr:
 
         elif is_array_like(sub.typ):
             index = Expr.parse_value_expr(self.expr.slice, self.context)
-            if read_write_overlap(sub, index):
-                raise CompilerPanic("risky overlap")
 
         elif is_tuple_like(sub.typ):
             # should we annotate expr.slice in the frontend with the
