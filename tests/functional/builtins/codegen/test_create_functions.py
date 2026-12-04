@@ -8,7 +8,7 @@ from tests.utils import ZERO_ADDRESS
 from vyper.compiler import compile_code
 from vyper.exceptions import InvalidOperation, StructureException
 from vyper.ir.compile_ir import DATA_ITEM, PUSH, PUSHLABEL, DataHeader, Label
-from vyper.utils import EIP_170_LIMIT, ERC5202_PREFIX, checksum_encode, keccak256
+from vyper.utils import EIP_170_LIMIT, EIP_3860_LIMIT, ERC5202_PREFIX, checksum_encode, keccak256
 
 
 # initcode used by create_minimal_proxy_to
@@ -1301,3 +1301,41 @@ def test2() -> uint256:
     """
     c = get_contract(code)
     assert c.a() == 2
+
+
+_OVERSIZED_INITCODE_CREATE_SOURCE = """
+@external
+def f(b: Bytes[49152]) -> address:
+    return raw_create(b, msg.sender, revert_on_failure=False)
+
+@external
+def g(b: Bytes[49152]) -> address:
+    return raw_create(b, msg.sender)
+
+@external
+def h(t: address, b: Bytes[49152]) -> address:
+    return create_from_blueprint(t, b)
+"""
+
+
+def test_raw_create_oversized_initcode_no_revert(get_contract):
+    c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
+    initcode = b"\x00" * EIP_3860_LIMIT
+    assert c.f(initcode) == ZERO_ADDRESS
+
+
+def test_raw_create_oversized_initcode_reverts(get_contract, tx_failed):
+    c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
+    initcode = b"\x00" * EIP_3860_LIMIT
+    with tx_failed():
+        c.g(initcode)
+
+
+def test_create_from_blueprint_oversized_initcode_reverts(
+    get_contract, deploy_blueprint_for, tx_failed
+):
+    blueprint, _ = deploy_blueprint_for("@deploy\ndef __init__(x: Bytes[49152]):\n    pass\n")
+    c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
+    initcode = b"\x00" * EIP_3860_LIMIT
+    with tx_failed():
+        c.h(blueprint.address, initcode)
