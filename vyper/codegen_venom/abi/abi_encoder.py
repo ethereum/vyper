@@ -1,7 +1,7 @@
 """
 ABI encoding/decoding for Venom IR.
 
-Port of vyper/codegen/abi_encoder.py for direct AST-to-Venom codegen.
+Port of vyper/codegen_legacy/abi_encoder.py for direct AST-to-Venom codegen.
 
 The ABI encoding follows the Ethereum ABI spec:
 - Static types are encoded inline at fixed offsets
@@ -13,8 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vyper.codegen.abi_encoder import abi_encoding_matches_vyper
-from vyper.codegen.core import is_tuple_like
+from vyper.codegen_shared.abi_utils import abi_encoding_matches_vyper, is_tuple_like
 from vyper.codegen_venom.layout import struct_member_offsets
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types import (
@@ -99,8 +98,8 @@ def _runtime_abi_size_for_dynarray(
 ) -> IROperand:
     """Return a runtime bound on the ABI-encoded size of a DynArray whose elements hold INF.
 
-    The elements keep a compile-time stride (their INF members are pointer
-    cells) but no compile-time encoded size, so each one is sized in turn.
+    The elements keep a compile-time stride (an INF member or element is a
+    pointer cell) but no compile-time encoded size, so each one is sized in turn.
     """
     b = ctx.builder
     elem_t = typ.value_type
@@ -112,9 +111,14 @@ def _runtime_abi_size_for_dynarray(
     head = ctx.checked_mul(length, IRLiteral(elem_abi_t.embedded_static_size()))
     size = b.assign(ctx.checked_add(IRLiteral(32), head))
     data = b.add(ptr, IRLiteral(32))
+    stride = ctx.dynarray_elem_stride(typ)
 
     def add_element_size(counter: IRVariable) -> None:
-        elem_ptr = b.add(data, b.mul(counter, IRLiteral(elem_t.memory_bytes_required)))
+        elem_ptr = b.add(data, b.mul(counter, IRLiteral(stride)))
+        if is_unbounded_sequence_type(elem_t):
+            # the element is a pointer cell; size the payload it points at
+            elem_ptr = b.mload(elem_ptr)
+        assert isinstance(elem_ptr, IRVariable)
         elem_vv = ctx.dynamic_memory_value(elem_ptr, elem_t)
         b.assign_to(ctx.checked_add(size, runtime_abi_size_for_arg(ctx, elem_vv)), size)
 
@@ -163,31 +167,49 @@ def _check_buffer_size(typ: VyperType, bufsz: int | None) -> None:
         raise CompilerPanic("Bad ABI size calc")
 
 
-def abi_encode_values_to_buf(
+def abi_encode_value_to_buf(
     ctx: VenomCodegenContext,
     dst: IRVariable,
-    arg_vals: list[VyperValue],
+    arg_val: VyperValue,
     encode_type: VyperType,
     bufsz: int | None,
 ) -> IROperand:
     """
-    Encode `arg_vals` to ABI format at dst as a value of `encode_type`.
+    Encode the single value `arg_val` to ABI format at dst as a value of
+    `encode_type`, its own type.
+
+    `bufsz` is the number of bytes available at dst (the allocation size
+    minus any prefix before dst), or None for a runtime-sized buffer.
+    """
+    _check_buffer_size(encode_type, bufsz)
+
+    if encode_type._is_prim_word:
+        ctx.store_vyper_value(arg_val, dst, encode_type)
+        return IRLiteral(encode_type.abi_type.static_size())
+
+    src = ctx.unwrap(arg_val)
+    assert isinstance(src, IRVariable)
+    return _abi_encode_to_buf(ctx, dst, src, encode_type)
+
+
+def abi_encode_values_to_buf(
+    ctx: VenomCodegenContext,
+    dst: IRVariable,
+    arg_vals: list[VyperValue],
+    encode_type: TupleT,
+    bufsz: int | None,
+) -> IROperand:
+    """
+    Encode `arg_vals`, the members of the tuple `encode_type`, to ABI format
+    at dst as a value of `encode_type`.
 
     `bufsz` is the number of bytes available at dst (the allocation size
     minus any prefix before dst), or None for a runtime-sized buffer.
     """
     b = ctx.builder
 
+    assert isinstance(encode_type, TupleT)
     _check_buffer_size(encode_type, bufsz)
-
-    if not isinstance(encode_type, TupleT):
-        if encode_type._is_prim_word:
-            ctx.store_vyper_value(arg_vals[0], dst, encode_type)
-            return IRLiteral(encode_type.abi_type.static_size())
-
-        src = ctx.unwrap(arg_vals[0])
-        assert isinstance(src, IRVariable)
-        return _abi_encode_to_buf(ctx, dst, src, encode_type)
 
     dyn_ofst_val = ctx.new_temporary_value(UINT256_T)
     ctx.ptr_store(dyn_ofst_val.ptr(), IRLiteral(encode_type.abi_type.static_size()))
@@ -421,10 +443,14 @@ def _encode_dyn_array(
 
     # Get source element pointer
     # Source elements start at src_ptr + 32 (skip length word)
-    elem_size = subtyp.memory_bytes_required
+    elem_size = ctx.dynarray_elem_stride(src_typ)
     src_data = b.add(src_ptr, IRLiteral(32))
     src_offset = b.mul(i, IRLiteral(elem_size))
-    child_src = b.add(src_data, src_offset)
+    child_src: IROperand = b.add(src_data, src_offset)
+    if is_unbounded_sequence_type(subtyp):
+        # what gets encoded is the payload the element's cell points at
+        assert isinstance(child_src, IRVariable)
+        child_src = b.mload(child_src)
 
     # Get destination element position
     # dst + 32 (skip length word) + i * static_elem_size

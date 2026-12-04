@@ -1,9 +1,9 @@
-import vyper.codegen.events as events
+import vyper.codegen_legacy.events as events
 import vyper.utils as util
 from vyper import ast as vy_ast
-from vyper.codegen.abi_encoder import abi_encode
-from vyper.codegen.context import Constancy, Context
-from vyper.codegen.core import (
+from vyper.codegen_legacy.abi_encoder import abi_encode
+from vyper.codegen_legacy.context import Constancy, Context
+from vyper.codegen_legacy.core import (
     LOAD,
     STORE,
     IRnode,
@@ -17,8 +17,9 @@ from vyper.codegen.core import (
     wrap_value_for_external_return,
     writeable,
 )
-from vyper.codegen.expr import Expr
-from vyper.codegen.return_ import make_return_stmt
+from vyper.codegen_legacy.expr import Expr
+from vyper.codegen_legacy.return_ import make_return_stmt
+from vyper.codegen_shared.writeable_calls import contains_writeable_call
 from vyper.exceptions import CodegenPanic, TypeCheckFailure, tag_exceptions
 from vyper.semantics.types import DArrayT, ErrorT, TupleT
 from vyper.semantics.types.shortcuts import UINT256_T
@@ -314,6 +315,18 @@ class Stmt:
                 array_len = get_dyn_array_count(iter_list)
             else:
                 array_len = repeat_bound
+
+            # A call in the body can re-enter and shrink a storage array, so
+            # also stop at its current length (GH 3185)
+            if (
+                isinstance(iter_list.typ, DArrayT)
+                and iter_list.location.word_addressable
+                and any(
+                    contains_writeable_call(stmt, include_unchecked=True) for stmt in self.stmt.body
+                )
+            ):
+                cur_len = get_dyn_array_count(iter_list)
+                body = ["seq", ["if", ["ge", i, cur_len], "break"], body]
 
             ret.append(["repeat", i, 0, array_len, repeat_bound, body])
 

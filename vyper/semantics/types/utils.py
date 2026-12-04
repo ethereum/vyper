@@ -11,6 +11,7 @@ from vyper.exceptions import (
     StructureException,
     UndeclaredDefinition,
     UnknownType,
+    VyperException,
 )
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
@@ -28,7 +29,10 @@ from vyper.utils import POINTER_CELL_SIZE
 
 
 def member_slot_size(typ: VyperType) -> int:
-    """Return the bytes a struct member occupies inline in the struct."""
+    """Return the bytes a struct member or array element occupies inline in
+    its container: a pointer cell for an unbounded sequence, otherwise the
+    value.
+    """
     if is_unbounded_sequence_type(typ):
         return POINTER_CELL_SIZE
     return typ.size_in_bytes
@@ -225,6 +229,7 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
             raise InvalidType("Wildcard length is only allowed in interfaces", node)
         return WILDCARD
 
+    size_expr = node
     node = node.reduced()
 
     # TODO: Maybe instead check that get_possible_types_from_node(node) is _Inf ?
@@ -246,4 +251,38 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
     if node.value < 0:
         raise ArrayIndexException("Subscript must be at least 0", node)
 
+    try:
+        check_size_expr(size_expr)
+    except UndeclaredDefinition:
+        # the size folded, so every name in it exists, but a module
+        # constant declared later in the module is not in the namespace
+        # until the module's declarations are loaded; the module analyzer
+        # checks the expression then.
+        deferred = size_expr.module_node._metadata.get("deferred_size_exprs")
+        if deferred is None:
+            raise
+        deferred.append(size_expr)
+
     return node.value
+
+
+def check_size_expr(node: vy_ast.VyperNode) -> None:
+    """
+    Type-check the size expression of a type annotation: it must type-check
+    as the value of an integer constant of some type. Constant folding works
+    on unbounded integers, so the folded size alone can hide an overflow in
+    an intermediate value (e.g. `(1 << 256) >> 255`).
+    """
+    from vyper.semantics.analysis.local import ExprVisitor
+    from vyper.semantics.analysis.utils import get_possible_types_from_node
+
+    # typed constants and builtins have only their own type; literals can
+    # have any integer type, e.g. `(1 - 2) + 3` checks as int256 only
+    errors = []
+    for typ in get_possible_types_from_node(node):
+        try:
+            ExprVisitor().visit(node, typ)
+            return
+        except VyperException as e:
+            errors.append(e)
+    raise errors[0]

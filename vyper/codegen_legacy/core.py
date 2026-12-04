@@ -1,5 +1,11 @@
-import vyper.codegen.context as ctx
-from vyper.codegen.ir_node import Encoding, IRnode
+import vyper.codegen_legacy.context as ctx
+from vyper.codegen_legacy.ir_node import Encoding, IRnode
+from vyper.codegen_shared.abi_utils import (
+    calculate_type_for_external_return,
+    is_tuple_like,
+    needs_external_call_wrap,
+)
+from vyper.codegen_shared.layout import DYNAMIC_ARRAY_OVERHEAD, has_length_word
 from vyper.compiler.settings import _opt_codesize, _opt_gas, _opt_lowering_only_ir
 from vyper.evm.address_space import (
     CALLDATA,
@@ -35,8 +41,6 @@ from vyper.semantics.types.subscriptable import SArrayT
 from vyper.semantics.types.user import FlagT
 from vyper.utils import GAS_COPY_WORD, GAS_IDENTITY, GAS_IDENTITYWORD, ceil32
 
-DYNAMIC_ARRAY_OVERHEAD = 1
-
 
 def is_bytes_m_type(typ):
     return isinstance(typ, BytesM_T)
@@ -56,14 +60,6 @@ def is_decimal_type(typ):
 
 def is_flag_type(typ):
     return isinstance(typ, FlagT)
-
-
-def is_tuple_like(typ):
-    # A lot of code paths treat tuples and structs similarly
-    # so we have a convenience function to detect it
-    ret = isinstance(typ, (TupleT, StructT))
-    assert ret == hasattr(typ, "tuple_items")
-    return ret
 
 
 def is_array_like(typ):
@@ -542,6 +538,55 @@ def pop_dyn_array(darray_node, return_popped_item):
             return IRnode.from_list(b1.resolve(b2.resolve(ret)), typ=typ, location=location)
 
 
+def extend_dyn_array(dst, src, context):
+    assert isinstance(dst.typ, DArrayT)
+
+    if not is_bounded_length(dst.typ.count):
+        raise CodegenPanic("extend not yet implemented for unbounded DynArray")
+
+    ret = ["seq"]
+
+    # a list literal cannot be indexed with a runtime loop variable,
+    # force it to memory first
+    if not src.is_pointer:
+        tmp = context.new_internal_variable(src.typ)
+        ret.append(make_setter(tmp, src))
+        src = tmp
+
+    with dst.cache_when_complex("dst") as (b1, dst):
+        dst_len = get_dyn_array_count(dst)
+        dst_bound = dst.typ.count
+
+        with (
+            src.cache_when_complex("src") as (b2, src),
+            dst_len.cache_when_complex("old_dst_len") as (b3, dst_len),
+        ):
+            # the src length word must be loaded after any staging store
+            # above (the staging is in `ret`, and a `with` evaluates its
+            # value before the body), so this cache wraps only the
+            # post-staging statements instead of the whole `ret`.
+            body = ["seq"]
+            src_len = get_dyn_array_count(src)
+            with src_len.cache_when_complex("src_len") as (b4, src_len):
+                new_len = IRnode.from_list(["add", dst_len, src_len], typ=UINT256_T)
+
+                assertion = ["assert", ["le", new_len, dst_bound]]
+                body.append(IRnode.from_list(assertion, error_msg=f"{dst.typ} bounds check"))
+
+                i = IRnode.from_list(context.fresh_varname("extend_ix"), typ=UINT256_T)
+                dst_key = IRnode.from_list(["add", dst_len, i], typ=UINT256_T)
+                dst_i = get_element_ptr(dst, dst_key, array_bounds_check=False)
+                src_i = get_element_ptr(src, i, array_bounds_check=False)
+                body.append(["repeat", i, 0, src_len, src.typ.count, make_setter(dst_i, src_i)])
+
+                # store new length
+                body.append(ensure_eval_once("extend_dynarray", STORE(dst, new_len)))
+
+            ret.append(b4.resolve(body))
+
+            return IRnode.from_list(b1.resolve(b2.resolve(b3.resolve(ret))))
+
+
 # add an offset to a pointer, keeping location and encoding info
 def add_ofst(ptr, ofst):
     ret = ["add", ptr, ofst]
@@ -635,11 +680,6 @@ def _get_element_ptr_tuplelike(parent, key, hi=None):
         encoding=parent.encoding,
         annotation=annotation,
     )
-
-
-def has_length_word(typ):
-    # Consider moving this to an attribute on typ
-    return isinstance(typ, (DArrayT, _BytestringT))
 
 
 # TODO simplify this code, especially the ABI decoding
@@ -793,32 +833,6 @@ def ir_tuple_from_args(args):
     return IRnode.from_list(["multi"] + [x for x in args], typ=typ)
 
 
-def needs_external_call_wrap(typ):
-    # for calls to ABI conforming contracts.
-    # according to the ABI spec, return types are ALWAYS tuples even
-    # if only one element is being returned.
-    # https://solidity.readthedocs.io/en/latest/abi-spec.html#function-selector-and-argument-encoding
-    # "and the return values v_1, ..., v_k of f are encoded as
-    #
-    #    enc((v_1, ..., v_k))
-    #    i.e. the values are combined into a tuple and encoded.
-    # "
-    # therefore, wrap it in a tuple if it's not already a tuple.
-    # for example, `bytes` is returned as abi-encoded (bytes,)
-    # and `(bytes,)` is returned as abi-encoded ((bytes,),)
-    # In general `-> X` gets returned as (X,)
-    # including structs. MyStruct is returned as abi-encoded (MyStruct,).
-    # (Sorry this is so confusing. I didn't make these rules.)
-
-    return not (isinstance(typ, TupleT) and typ.length > 1)
-
-
-def calculate_type_for_external_return(typ):
-    if needs_external_call_wrap(typ):
-        return TupleT([typ])
-    return typ
-
-
 def wrap_value_for_external_return(ir_val):
     # used for LHS promotion
     if needs_external_call_wrap(ir_val.typ):
@@ -873,12 +887,6 @@ def _check_assign_list(left, right):
 
         if left.typ.count < right.typ.count:  # pragma: nocover
             FAIL()
-
-        # stricter check for zeroing
-        if right.is_empty_intrinsic and right.typ.count != left.typ.count:  # pragma: nocover
-            raise TypeCheckFailure(
-                f"Bad type for clearing bytes: expected {left.typ} but got {right.typ}"
-            )
 
         # TODO recurse into left, right if literals?
         check_assign(
@@ -1226,33 +1234,6 @@ def _complex_make_setter(left, right, hi=None):
             ret.append(make_setter(l_i, r_i, hi=hi))
 
         return b1.resolve(b2.resolve(IRnode.from_list(ret)))
-
-
-def punnable(src_typ, dst_typ):
-    """
-    Return True if memory laid out as `src_typ` can be read (punned) as `dst_typ`.
-
-    Compatible types can differ in element or member layout, e.g.
-    DynArray[Bytes[10], 5] vs DynArray[Bytes[512], 5] (element stride 64
-    vs 544). A wider bytestring bound or DynArray capacity at the top level
-    does not change the layout of the data that is present.
-    """
-    if isinstance(dst_typ, (DArrayT, SArrayT)):
-        assert isinstance(src_typ, (DArrayT, SArrayT))
-        pairs = [(src_typ.value_type, dst_typ.value_type)]
-    elif isinstance(dst_typ, TupleT):
-        assert isinstance(src_typ, TupleT)
-        n = len(dst_typ.member_types)
-        assert len(src_typ.member_types) == n
-        pairs = [(src_typ.member_types[i], dst_typ.member_types[i]) for i in range(n)]
-    else:
-        # primitive words, bytestrings ([length][data]) and (nominal) structs
-        return True
-
-    # nested values also need equal sizes: they determine strides and offsets
-    return all(
-        s.memory_bytes_required == d.memory_bytes_required and punnable(s, d) for s, d in pairs
-    )
 
 
 def ensure_in_memory(ir_var, context):
