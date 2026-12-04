@@ -53,6 +53,8 @@ def iterate() -> DynArray[{wide}, 2]:
 @pytest.mark.parametrize("narrow,wide,values", ELEMENT_TYPES)
 @pytest.mark.parametrize("bound", ["3", "INF"])
 def test_abi_encode_constant(get_contract, experimental_codegen, narrow, wide, values, bound):
+    if bound == "INF" and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
     if not experimental_codegen:
         pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
     encoded_t = "Bytes[INF]" if bound == "INF" else "Bytes[1024]"

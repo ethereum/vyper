@@ -407,29 +407,26 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
         assert c.value() == expected_output
 
 
-NARROWER_RETURN_USES = [
-    ("uint256", "self.rows()[1][0]", 3),
-    (
-        "Bytes[INF]",
-        "abi_encode(self.rows(), ensure_tuple=False)",
-        abi.encode("uint256[][]", [[1, 2], [3, 4]]),
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    "return_type,expr,expected", NARROWER_RETURN_USES, ids=["subscript", "abi_encode"]
-)
+@pytest.mark.parametrize("use", ["subscript", "abi_encode"])
 @pytest.mark.parametrize("bound", ["5", "INF"])
 def test_override_returns_narrower_elements(
-    get_contract, make_input_bundle, experimental_codegen, return_type, expr, expected, bound
+    get_contract, make_input_bundle, experimental_codegen, use, bound
 ):
     # the elements of the value returned by the override have a different
     # memory layout than the elements of the abstract return type
-    if "abi_encode" in expr and not experimental_codegen:
-        pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
     if bound == "INF" and not experimental_codegen:
         pytest.skip("unbounded sequence types require --experimental-codegen")
+    if use == "abi_encode" and not experimental_codegen:
+        pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
+
+    if use == "subscript":
+        return_type = "uint256"
+        expr = "self.rows()[1][0]"
+        expected = 3
+    else:
+        return_type = "Bytes[INF]" if bound == "INF" else "Bytes[1024]"
+        expr = "abi_encode(self.rows(), ensure_tuple=False)"
+        expected = abi.encode("uint256[][]", [[1, 2], [3, 4]])
 
     contract = f"""
 import foo
