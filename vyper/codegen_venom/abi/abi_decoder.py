@@ -280,12 +280,13 @@ def _getelemptr_abi(
             # addition, and an out-of-range offset reverts here instead of
             # expanding memory on the member's first load
             below = b.lt(actual_ptr, parent.operand)
-            b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
             if type_contains_unbounded_sequence(member_typ):
-                # Defense in depth for the wrap-safe INF decode path (the
-                # duplicate is CSE'd). Bounded members rely on the check above
-                # and their clamps, matching the legacy emission.
+                b.assert_(b.iszero(below))
+                # the wrap-safe head word check implies actual_ptr <= hi
+                # (the duplicate in the member's clamp is CSE'd)
                 ctx.assert_abi_head_word_in_bounds(actual_ptr, hi)
+            else:
+                b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
         return _make_ptr_value(actual_ptr, loc, member_typ)
     else:
         # Static: data is inline
@@ -495,12 +496,11 @@ def _decode_dyn_array(
             # Decodes without a bound (bounded calldata, constructor CODE)
             # may alias earlier immutable data.
             below = b.lt(elem_src_ptr, src_data)
-            b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
             if type_contains_unbounded_sequence(elem_typ):
-                # INF elements only, by design (see _getelemptr_abi). Bounded
-                # elements rely on the [src_data, hi] check above and their
-                # clamps.
+                b.assert_(b.iszero(below))
                 ctx.assert_abi_head_word_in_bounds(elem_src_ptr, hi)
+            else:
+                b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
     else:
         elem_src_ptr = b.add(src_data, b.mul(i, IRLiteral(elem_static_size)))
 
