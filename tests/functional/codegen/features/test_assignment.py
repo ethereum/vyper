@@ -1,7 +1,7 @@
 import pytest
 
 from vyper.evm.opcodes import version_check
-from vyper.exceptions import CodegenPanic, ImmutableViolation, InvalidType, TypeMismatch
+from vyper.exceptions import ImmutableViolation, InvalidType, StructureException, TypeMismatch
 
 
 def test_augassign(get_contract):
@@ -40,16 +40,30 @@ def augmod(x: int128, y: int128) -> int128:
     print("Passed aug-assignment test")
 
 
+_WRITE_MSG = "Right-hand side writes a variable that the target is in"
+_CALL_MSG = "Right-hand side makes an external call, which may modify the target"
+_HINT = "evaluate the right-hand side into a local variable first"
+
+
+def _check_overlap_error(e, msg):
+    assert e.value.message == msg
+    assert e.value.hint == _HINT
+
+
 @pytest.mark.parametrize(
-    "source",
+    "source,msg",
     [
-        """
+        (
+            """
 @external
 def poc():
     a: DynArray[uint256, 2] = [1, 2]
     a[1] += a.pop()
     """,
-        """
+            _WRITE_MSG,
+        ),
+        (
+            """
 a: DynArray[uint256, 2]
 
 def side_effect() -> uint256:
@@ -60,7 +74,10 @@ def poc():
     self.a = [1, 2]
     self.a[1] += self.side_effect()
     """,
-        """
+            _WRITE_MSG,
+        ),
+        (
+            """
 a: DynArray[uint256, 2]
 
 def side_effect() -> uint256:
@@ -72,7 +89,10 @@ def poc():
     self.a = [1, 2]
     self.a[1] += self.side_effect()
     """,
-        """
+            _WRITE_MSG,
+        ),
+        (
+            """
 a: DynArray[uint256, 2]
 
 interface Foo:
@@ -85,23 +105,19 @@ def foo() -> uint256:
 @external
 def poc():
     self.a = [1, 2]
-    # panics due to extcall
     self.a[1] += extcall Foo(self).foo()
     """,
+            _CALL_MSG,
+        ),
     ],
 )
-@pytest.mark.xfail(strict=True, raises=CodegenPanic)
-def test_augassign_oob(get_contract, tx_failed, source):
-    # xfail here (with panic):
-    c = get_contract(source)
-
-    # not reached until the panic is fixed
-    with tx_failed(c):
-        c.poc()
+def test_augassign_oob(get_contract, source, msg):
+    with pytest.raises(StructureException) as e:
+        get_contract(source)
+    _check_overlap_error(e, msg)
 
 
-@pytest.mark.xfail(strict=True, raises=CodegenPanic)
-def test_augassign_oob_abstract_override(get_contract, make_input_bundle, tx_failed):
+def test_augassign_oob_abstract_override(get_contract, make_input_bundle):
     # the RHS calls an abstract function whose override shrinks the target
     m = """
 a: DynArray[uint256, 2]
@@ -125,12 +141,9 @@ def side_effect() -> uint256:
 def poc():
     m.poc()
     """
-    # xfail here (with panic):
-    c = get_contract(code, input_bundle=make_input_bundle({"m.vy": m}))
-
-    # not reached until the panic is fixed
-    with tx_failed(c):
-        c.poc()
+    with pytest.raises(StructureException) as e:
+        get_contract(code, input_bundle=make_input_bundle({"m.vy": m}))
+    _check_overlap_error(e, _WRITE_MSG)
 
 
 @pytest.mark.parametrize(
@@ -274,18 +287,14 @@ def entry() -> DynArray[uint256, 2]:
     """,
     ],
 )
-@pytest.mark.xfail(strict=True, raises=CodegenPanic)
-def test_augassign_rhs_references_lhs_transient2(get_contract, tx_failed, source):
+def test_augassign_rhs_references_lhs_transient2(get_contract, source):
     if not version_check(begin="cancun"):
         # no transient available before cancun
         pytest.skip()
 
-    # xfail here (with panic):
-    c = get_contract(source)
-
-    # not reached until the panic is fixed
-    with tx_failed(c):
-        c.entry()
+    with pytest.raises(StructureException) as e:
+        get_contract(source)
+    _check_overlap_error(e, _WRITE_MSG)
 
 
 @pytest.mark.parametrize(

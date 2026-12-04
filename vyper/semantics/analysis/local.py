@@ -253,6 +253,39 @@ def index_calls_out(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
     ) and contains_writeable_call(index)
 
 
+def get_referenced_variables(node: vy_ast.VyperNode) -> set:
+    """Return variables read while evaluating an expression."""
+    if isinstance(node, vy_ast.ExprNode):
+        # Ignore reads which were folded away at compile time.
+        node = node.reduced()
+    ret: set = set()
+    if isinstance(node, vy_ast.ExprNode) and node._expr_info is not None:
+        ret.update(access.variable for access in node._expr_info._reads)
+    for child in node._children:
+        ret |= get_referenced_variables(child)
+    return ret
+
+
+def _augassign_target_bases(target: vy_ast.ExprNode) -> set:
+    # the target is located before the right-hand side is evaluated; only
+    # the variables it is located in can be invalidated by the right-hand side
+    return {var for var in get_referenced_variables(target) if not var.typ._is_prim_word}
+
+
+def augassign_writes_target(target: vy_ast.ExprNode, value: vy_ast.ExprNode) -> bool:
+    """Return True if evaluating `value` can write a variable `target` is in."""
+    value_writes = {a.variable for a in get_expr_writes_with_overrides(value)}
+    return not _augassign_target_bases(target).isdisjoint(value_writes)
+
+
+def augassign_calls_out(target: vy_ast.ExprNode, value: vy_ast.ExprNode) -> bool:
+    """Return True if `value` can make a call which may modify a state
+    variable `target` is in, by reentering."""
+    return any(
+        var.is_state_variable() for var in _augassign_target_bases(target)
+    ) and contains_writeable_call(value)
+
+
 def analyze_functions(vy_module: vy_ast.Module) -> None:
     """Analyzes a vyper ast and validates the function bodies"""
     err_list = ExceptionList()
@@ -807,6 +840,21 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
     def visit_AugAssign(self, node):
         self._assign_helper(node)
         node.target._expr_info.typ.validate_numeric_op(node)
+
+        # GHSA-4w26-8p97-f4jp: the target is located before the right-hand
+        # side is evaluated, so the right-hand side must not move or shrink it
+        if augassign_writes_target(node.target, node.value):
+            raise StructureException(
+                "Right-hand side writes a variable that the target is in",
+                node,
+                hint="evaluate the right-hand side into a local variable first",
+            )
+        if augassign_calls_out(node.target, node.value):
+            raise StructureException(
+                "Right-hand side makes an external call, which may modify the target",
+                node,
+                hint="evaluate the right-hand side into a local variable first",
+            )
 
     def visit_Break(self, node):
         for_node = node.get_ancestor(vy_ast.For)
