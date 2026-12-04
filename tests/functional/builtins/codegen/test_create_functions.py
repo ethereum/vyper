@@ -1324,6 +1324,11 @@ def test_raw_create_oversized_initcode_no_revert(get_contract):
     assert c.f(initcode) == ZERO_ADDRESS
 
 
+def test_raw_create_initcode_size_guard_allows_in_limit(get_contract):
+    c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
+    assert c.f(b"\x00") != ZERO_ADDRESS
+
+
 def test_raw_create_oversized_initcode_reverts(get_contract, tx_failed):
     c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
     initcode = b"\x00" * EIP_3860_LIMIT
