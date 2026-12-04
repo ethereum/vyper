@@ -437,8 +437,12 @@ class VyperNode:
         # set the "original node" so that exceptions can point to the original
         # node and not the folded node
         cls = node.__class__
+        content_cache = node._metadata.get("content_cache")
         # make a fresh copy so that the node metadata is fresh.
         node = cls(**{i: getattr(node, i) for i in node.get_fields() if hasattr(node, i)})
+        if content_cache is not None:
+            # the copy has the contents of the node, as in `_copy_tree`
+            node._metadata["content_cache"] = content_cache
         node._original_node = self
 
         self._metadata["folded_value"] = node
