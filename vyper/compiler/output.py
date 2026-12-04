@@ -318,7 +318,8 @@ def build_method_identifiers_output(compiler_data: CompilerData) -> dict:
     module_t = compiler_data.annotated_vyper_module._metadata["type"]
     functions = module_t.exposed_functions
 
-    return {k: hex(v) for fn_t in functions for k, v in fn_t.method_ids.items()}
+    # method ids are 4 bytes, keep leading zeros (`hex()` would drop them)
+    return {k: f"0x{v:08x}" for fn_t in functions for k, v in fn_t.method_ids.items()}
 
 
 def build_abi_output(compiler_data: CompilerData) -> list:
