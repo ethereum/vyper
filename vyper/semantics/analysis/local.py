@@ -192,7 +192,8 @@ def index_writes_base(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
     The check is per variable, not per member: popping `x.a` writes `x`.
     """
     base_reads = {a.variable for a in get_expr_reads_with_overrides(base)}
-    return not base_reads.isdisjoint(a.variable for a in get_expr_writes_with_overrides(index))
+    index_writes = {a.variable for a in get_expr_writes_with_overrides(index)}
+    return not base_reads.isdisjoint(index_writes)
 
 
 def contains_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool = False) -> bool:
@@ -222,6 +223,7 @@ def _emits_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool) -> bo
     if node.get_descendants(vy_ast.ExtCall, include_self=True):
         return True
 
+    # TODO: fix modifiability/mutability so that we can use it here
     for call in node.get_descendants(vy_ast.Call, include_self=True):
         func_t = call.func._metadata.get("type")
         if isinstance(func_t, RawCall):
