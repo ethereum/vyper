@@ -43,7 +43,7 @@ def generate_report(base_path: str, head_path: str) -> str:
     with open(head_path) as f:
         head = json.load(f)["contracts"]
 
-    # --- Changes section: venom deltas, legacy as reference ---
+    # --- Changes section: legacy and venom deltas ---
     change_rows = []
     all_files = sorted(set(base.keys()) | set(head.keys()))
     # errors (size=None) sort to top
@@ -53,9 +53,16 @@ def generate_report(base_path: str, head_path: str) -> str:
         base_data = base.get(file, {})
         head_data = head.get(file, {})
 
-        # Check if venom changed
+        # Check if anything changed
+        legacy_cells = []
         venom_cells = []
         has_change = False
+        for opt in LEGACY_OPTS:
+            b = base_data.get("legacy", {}).get(opt, {})
+            h = head_data.get("legacy", {}).get(opt, {})
+            cell, changed = fmt_delta(b.get("size"), h.get("size"), b.get("error"), h.get("error"))
+            legacy_cells.append(cell)
+            has_change = has_change or changed
         for opt in VENOM_OPTS:
             b = base_data.get("venom", {}).get(opt, {})
             h = head_data.get("venom", {}).get(opt, {})
@@ -64,11 +71,6 @@ def generate_report(base_path: str, head_path: str) -> str:
             has_change = has_change or changed
 
         if has_change:
-            # Legacy columns: HEAD sizes as reference
-            legacy_cells = []
-            for opt in LEGACY_OPTS:
-                h = head_data.get("legacy", {}).get(opt, {})
-                legacy_cells.append(fmt_size(h.get("size"), h.get("error")))
             change_rows.append(f"| {file} | {' | '.join(legacy_cells)} | {' | '.join(venom_cells)} |")
 
     # --- Full table: just HEAD sizes, no deltas ---
@@ -94,9 +96,9 @@ def generate_report(base_path: str, head_path: str) -> str:
     sep = "|" + "|".join("-" * 10 for _ in range(len(legacy_hdrs) + len(venom_hdrs) + 1)) + "|"
 
     if change_rows:
-        body = f"## 📊 Bytecode Size Changes (venom)\n\n{header}\n{sep}\n" + "\n".join(change_rows)
+        body = f"## 📊 Bytecode Size Changes\n\n{header}\n{sep}\n" + "\n".join(change_rows)
     else:
-        body = "## 📊 Bytecode Size Changes (venom)\n\nNo changes detected."
+        body = "## 📊 Bytecode Size Changes\n\nNo changes detected."
 
     body += f"\n\n## Full bytecode sizes\n\n{header}\n{sep}\n"
     body += "\n".join(full_rows)
