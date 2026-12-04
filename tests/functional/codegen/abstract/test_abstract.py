@@ -408,9 +408,9 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
 
 
 NARROWER_RETURN_USES = [
-    ("DynArray[uint256, 5]", "self.rows()[1]", [3, 4]),
+    ("DynArray[uint256, {bound}]", "self.rows()[1]", [3, 4]),
     (
-        "Bytes[512]",
+        "Bytes[INF]",
         "abi_encode(self.rows(), ensure_tuple=False)",
         abi.encode("uint256[][]", [[1, 2], [3, 4]]),
     ),
@@ -420,13 +420,17 @@ NARROWER_RETURN_USES = [
 @pytest.mark.parametrize(
     "return_type,expr,expected", NARROWER_RETURN_USES, ids=["subscript", "abi_encode"]
 )
+@pytest.mark.parametrize("bound", ["5", "INF"])
 def test_override_returns_narrower_elements(
-    get_contract, make_input_bundle, experimental_codegen, return_type, expr, expected
+    get_contract, make_input_bundle, experimental_codegen, return_type, expr, expected, bound
 ):
     # the elements of the value returned by the override have a different
     # memory layout than the elements of the abstract return type
     if "abi_encode" in expr and not experimental_codegen:
         pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
+    if bound == "INF" and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+    return_type = return_type.format(bound=bound)
 
     contract = f"""
 import foo
@@ -447,7 +451,7 @@ def use() -> {return_type}:
     return {expr}
 
 @abstract
-def rows() -> DynArray[DynArray[uint256, 5], 2]: ...
+def rows() -> DynArray[DynArray[uint256, {bound}], 2]: ...
     """
 
     input_bundle = make_input_bundle({"foo.vy": foo})
