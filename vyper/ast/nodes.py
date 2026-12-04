@@ -446,8 +446,8 @@ class VyperNode:
     def _copy_tree(self) -> "VyperNode":
         """
         Copy this node and the nodes below it. The copies keep their original
-        node, but not the results of analysis (`_metadata`, `_expr_info`),
-        which depend on where a node is used.
+        node and share the cache of results which only depend on a node's
+        contents. `_expr_info` and everything else in `_metadata` are left behind.
 
         Unlike `copy.deepcopy`, this does not follow the references of a
         node to its parent and to its original node, which reach the whole
