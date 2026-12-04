@@ -283,7 +283,6 @@ def _getelemptr_abi(
             if type_contains_unbounded_sequence(member_typ):
                 b.assert_(b.iszero(below))
                 # the wrap-safe head word check implies actual_ptr <= hi
-                # (the duplicate in the member's clamp is CSE'd)
                 ctx.assert_abi_head_word_in_bounds(actual_ptr, hi)
             else:
                 b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
