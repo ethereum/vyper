@@ -42,7 +42,7 @@ from vyper.exceptions import (
     UnimplementedException,
     tag_exceptions,
 )
-from vyper.semantics.analysis.local import get_expr_writes_with_overrides
+from vyper.semantics.analysis.accesses import get_expr_writes_with_overrides
 from vyper.semantics.types import (
     AddressT,
     BoolT,
