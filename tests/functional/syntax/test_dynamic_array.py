@@ -246,9 +246,7 @@ def test_dynarray_pass(good_code):
     assert compile_code(good_code) is not None
 
 
-def test_len_of_singleton_list_literal(request, experimental_codegen):
-    if not experimental_codegen:
-        request.node.add_marker(pytest.mark.xfail(raises=CompilerPanic))
+def test_len_of_singleton_list_literal():
     code = """
 @external
 def foo():

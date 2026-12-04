@@ -120,6 +120,7 @@ class Stmt:
         assert isinstance(node, vy_ast.Assign)
         # Get target info first (need it for tuple unpack decision)
         target = node.target
+        assert isinstance(target, vy_ast.ExprNode)
         target_typ = target._metadata["type"]
 
         # Handle tuple unpacking separately
@@ -133,11 +134,18 @@ class Stmt:
             self._assign_pointer_cell(target, src, target_typ)
             return
 
-        # Special case: empty Bytestring/DynArray assignment — just zero the
-        # length word.
-        if has_length_word(target_typ) and self._is_empty_value(node.value):
+        # Special case: an empty value is written in place instead of being
+        # built in a buffer and copied. A Bytestring or DynArray only needs
+        # its length word zeroed. An aggregate is cleared in storage and
+        # transient storage; store_empty walks the storage layout, so in
+        # memory it takes the generic path below.
+        writes_in_place = has_length_word(target_typ) or (
+            isinstance(target_typ, (StructT, TupleT, SArrayT))
+            and target._expr_info.location in (DataLocation.STORAGE, DataLocation.TRANSIENT)
+        )
+        if writes_in_place and self._is_empty_value(node.value):
             dst_ptr = self._get_target_ptr(target)
-            self.ctx.ptr_store(dst_ptr, IRLiteral(0))
+            self.ctx.store_empty(dst_ptr, target_typ)
             return
 
         # IMPORTANT: Evaluate RHS first, then compute LHS target pointer.
@@ -386,10 +394,10 @@ class Stmt:
     # === Helper Methods ===
 
     def _is_empty_value(self, node: vy_ast.VyperNode) -> bool:
-        """Check if AST node represents an empty DynArray/Bytestring value.
+        """Check if AST node represents an empty value.
 
         Matches legacy codegen's is_empty_intrinsic property.
-        Returns True for: [], b"", empty(DynArray[...]), empty(Bytes[...])
+        Returns True for: [], b"", empty(T)
         """
         # Empty list literal: []
         if isinstance(node, vy_ast.List) and len(node.elements) == 0:
@@ -780,6 +788,16 @@ class Stmt:
         self.builder.append_block(cond_block)
         self.builder.set_block(cond_block)
         done = self.builder.eq(index_var, length)
+        # A call in the body can re-enter and shrink a storage array, so
+        # also stop at its current length (GH 3185)
+        if (
+            isinstance(array_typ, DArrayT)
+            and is_slot_addressed
+            and any(contains_writeable_call(stmt, include_unchecked=True) for stmt in node.body)
+        ):
+            cur_length = self.ctx.load_word(array, location)
+            in_bounds = self.builder.lt(index_var, cur_length)
+            done = self.builder.or_(done, self.builder.iszero(in_bounds))
         cond_finish = self.builder.current_block
 
         # Set up loop targets
