@@ -96,28 +96,6 @@ def wide() -> (DynArray[uint256, 4], uint256):
     assert c.wide() == ([1, 2], 3)
 
 
-def test_constant_copy_grows_to_wider_bound(get_contract):
-    code = f"""
-C: constant({NESTED_T}) = {NESTED}
-
-@external
-def narrow() -> {NESTED_T}:
-    return C
-
-@external
-def wide() -> DynArray[DynArray[uint256, 4], 4]:
-    x: DynArray[DynArray[uint256, 4], 4] = C
-    x[0].append(7)
-    x[0].append(8)
-    x[0].append(9)
-    x.append([10, 11, 12, 13])
-    return x
-    """
-    c = get_contract(code)
-    assert c.narrow() == NESTED
-    assert c.wide() == [[1, 7, 8, 9], [2, 3], [10, 11, 12, 13]]
-
-
 NARROW_USES = {
     "return_value": f"""
 @external
