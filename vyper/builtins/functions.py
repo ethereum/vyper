@@ -1508,6 +1508,7 @@ CREATE2_SENTINEL = dummy_node_for_type(BYTES32_T)
 # create helper functions
 # generates CREATE op sequence + zero check for result
 def _create_ir(value, buf, length, salt, revert_on_failure=True, check_initcode_size=True):
+    check_initcode_size = check_initcode_size and version_check(begin="shanghai")
     create_op = "create"
     if salt is not CREATE2_SENTINEL:
         create_op = "create2"

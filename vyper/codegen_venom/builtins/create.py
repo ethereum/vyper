@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Optional
 from vyper import ast as vy_ast
 from vyper.codegen_venom.abi import abi_encode_values_to_buf, runtime_abi_size_for_encode
 from vyper.codegen_venom.eval_order import later_expressions_can_mutate_memory_or_storage
+from vyper.evm.opcodes import version_check
 from vyper.exceptions import UnfoldableNode
 from vyper.ir.compile_ir import assembly_to_evm
 from vyper.semantics.data_locations import DataLocation
@@ -117,6 +118,7 @@ def _emit_create(
     so with revert_on_failure=False the guard skips CREATE and yields the
     zero address; otherwise it reverts cleanly before CREATE.
     """
+    check_eip_3860_limit = check_eip_3860_limit and version_check(begin="shanghai")
     if not check_eip_3860_limit:
         if salt is not None:
             addr = b.create2(value, initcode, initcode_len, salt)

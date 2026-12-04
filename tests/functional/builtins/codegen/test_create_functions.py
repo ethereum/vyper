@@ -4,8 +4,10 @@ from eth.codecs import abi
 from hexbytes import HexBytes
 
 import vyper.ir.compile_ir as compile_ir
+from tests.evm_backends.revm_env import RevmEnv
 from tests.utils import ZERO_ADDRESS
 from vyper.compiler import compile_code
+from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import InvalidOperation, StructureException
 from vyper.ir.compile_ir import DATA_ITEM, PUSH, PUSHLABEL, DataHeader, Label
 from vyper.utils import EIP_170_LIMIT, EIP_3860_LIMIT, ERC5202_PREFIX, checksum_encode, keccak256
@@ -1318,10 +1320,19 @@ def h(t: address, b: Bytes[49152]) -> address:
 """
 
 
-def test_raw_create_oversized_initcode_no_revert(get_contract):
+def _skip_revm_pre_shanghai(env, evm_version):
+    if EVM_VERSIONS[evm_version] < EVM_VERSIONS["shanghai"] and isinstance(env, RevmEnv):
+        pytest.skip("revm applies the EIP-3860 limit on pre-shanghai targets")
+
+
+def test_raw_create_oversized_initcode_no_revert(get_contract, env, evm_version):
+    _skip_revm_pre_shanghai(env, evm_version)
     c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
     initcode = b"\x00" * EIP_3860_LIMIT
-    assert c.f(initcode) == ZERO_ADDRESS
+    if EVM_VERSIONS[evm_version] >= EVM_VERSIONS["shanghai"]:
+        assert c.f(initcode) == ZERO_ADDRESS
+    else:
+        assert c.f(initcode) != ZERO_ADDRESS
 
 
 def test_raw_create_initcode_size_guard_allows_in_limit(get_contract):
@@ -1329,18 +1340,26 @@ def test_raw_create_initcode_size_guard_allows_in_limit(get_contract):
     assert c.f(b"\x00") != ZERO_ADDRESS
 
 
-def test_raw_create_oversized_initcode_reverts(get_contract, tx_failed):
+def test_raw_create_oversized_initcode_reverts(get_contract, tx_failed, env, evm_version):
+    _skip_revm_pre_shanghai(env, evm_version)
     c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
     initcode = b"\x00" * EIP_3860_LIMIT
-    with tx_failed():
-        c.g(initcode)
+    if EVM_VERSIONS[evm_version] >= EVM_VERSIONS["shanghai"]:
+        with tx_failed():
+            c.g(initcode)
+    else:
+        assert c.g(initcode) != ZERO_ADDRESS
 
 
 def test_create_from_blueprint_oversized_initcode_reverts(
-    get_contract, deploy_blueprint_for, tx_failed
+    get_contract, deploy_blueprint_for, tx_failed, env, evm_version
 ):
+    _skip_revm_pre_shanghai(env, evm_version)
     blueprint, _ = deploy_blueprint_for("@deploy\ndef __init__(x: Bytes[49152]):\n    pass\n")
     c = get_contract(_OVERSIZED_INITCODE_CREATE_SOURCE)
     initcode = b"\x00" * EIP_3860_LIMIT
-    with tx_failed():
-        c.h(blueprint.address, initcode)
+    if EVM_VERSIONS[evm_version] >= EVM_VERSIONS["shanghai"]:
+        with tx_failed():
+            c.h(blueprint.address, initcode)
+    else:
+        assert c.h(blueprint.address, initcode) != ZERO_ADDRESS
