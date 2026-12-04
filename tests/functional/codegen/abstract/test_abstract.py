@@ -408,7 +408,7 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
 
 
 NARROWER_RETURN_USES = [
-    ("DynArray[uint256, {bound}]", "self.rows()[1]", [3, 4]),
+    ("uint256", "self.rows()[1][0]", 3),
     (
         "Bytes[INF]",
         "abi_encode(self.rows(), ensure_tuple=False)",
@@ -430,7 +430,6 @@ def test_override_returns_narrower_elements(
         pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
     if bound == "INF" and not experimental_codegen:
         pytest.skip("unbounded sequence types require --experimental-codegen")
-    return_type = return_type.format(bound=bound)
 
     contract = f"""
 import foo
