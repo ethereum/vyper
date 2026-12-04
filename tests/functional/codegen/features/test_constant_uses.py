@@ -274,21 +274,34 @@ def d_ij(i: uint256, j: uint256) -> uint256:
             assert c.d_ij(i, j) == SQUARE[i][j]
 
 
-def test_imported_constant_used_with_two_bounds(get_contract, make_input_bundle):
-    lib = f"""
-C: constant({NESTED_T}) = {NESTED}
-
+# where the use with the declared bounds is: (function of the library, expression in the importer)
+IMPORTED_NARROW_USES = {
+    "in_library": (
+        f"""
 @internal
 def narrow() -> {NESTED_T}:
     x: {NESTED_T} = C
     return x
+        """,
+        "lib.narrow()",
+    ),
+    "in_importer": ("", "lib.C"),
+}
+
+
+@pytest.mark.parametrize("narrow_use", IMPORTED_NARROW_USES)
+def test_imported_constant_used_with_two_bounds(get_contract, make_input_bundle, narrow_use):
+    lib_function, narrow_expr = IMPORTED_NARROW_USES[narrow_use]
+    lib = f"""
+C: constant({NESTED_T}) = {NESTED}
+{lib_function}
     """
     main = f"""
 import lib
 
 @external
 def narrow() -> {NESTED_T}:
-    return lib.narrow()
+    return {narrow_expr}
 
 @external
 def wide() -> DynArray[DynArray[uint256, 4], 4]:
