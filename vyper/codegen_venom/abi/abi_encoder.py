@@ -189,7 +189,8 @@ def abi_encode_value_to_buf(
 
     src = ctx.unwrap(arg_val)
     assert isinstance(src, IRVariable)
-    return _abi_encode_to_buf(ctx, dst, src, encode_type)
+    # the value can have narrower bounds than `encode_type`
+    return _abi_encode_to_buf(ctx, dst, src, arg_val.typ)
 
 
 def abi_encode_values_to_buf(
