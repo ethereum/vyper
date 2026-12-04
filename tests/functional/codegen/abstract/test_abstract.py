@@ -2,6 +2,7 @@ from collections import defaultdict
 from textwrap import dedent
 
 import pytest
+from eth.codecs import abi
 
 from vyper.compiler import compile_code
 from vyper.exceptions import CallViolation
@@ -404,6 +405,54 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
             c.value()
     else:
         assert c.value() == expected_output
+
+
+NARROWER_RETURN_USES = [
+    ("DynArray[uint256, 5]", "self.rows()[1]", [3, 4]),
+    (
+        "Bytes[512]",
+        "abi_encode(self.rows(), ensure_tuple=False)",
+        abi.encode("uint256[][]", [[1, 2], [3, 4]]),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "return_type,expr,expected", NARROWER_RETURN_USES, ids=["subscript", "abi_encode"]
+)
+def test_override_returns_narrower_elements(
+    get_contract, make_input_bundle, experimental_codegen, return_type, expr, expected
+):
+    # the elements of the value returned by the override have a different
+    # memory layout than the elements of the abstract return type
+    if "abi_encode" in expr and not experimental_codegen:
+        pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
+
+    contract = f"""
+import foo
+
+initializes: foo
+
+@external
+def value() -> {return_type}:
+    return foo.use()
+
+@override(foo)
+def rows() -> DynArray[DynArray[uint256, 2], 2]:
+    return [[1, 2], [3, 4]]
+    """
+
+    foo = f"""
+def use() -> {return_type}:
+    return {expr}
+
+@abstract
+def rows() -> DynArray[DynArray[uint256, 5], 2]: ...
+    """
+
+    input_bundle = make_input_bundle({"foo.vy": foo})
+    c = get_contract(contract, input_bundle=input_bundle)
+    assert c.value() == expected
 
 
 def test_method_overrides_multiple_abstracts(get_contract, make_input_bundle):
