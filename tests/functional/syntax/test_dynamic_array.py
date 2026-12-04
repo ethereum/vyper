@@ -490,41 +490,52 @@ def foo() -> uint256:
 
 
 @pytest.mark.parametrize(
-    "code",
+    "code,expected",
     [
         # every call to `g` gets its own `x`
-        """
+        (
+            """
 interface Target:
     def f() -> uint256: nonpayable
 
-def g() -> DynArray[uint256, 4]:
-    x: DynArray[uint256, 4] = [1, 2]
+def g(k: uint256) -> DynArray[uint256, 4]:
+    x: DynArray[uint256, 4] = [k, k + 5]
     return x
 
 @external
+def f() -> uint256:
+    return 1
+
+@external
 def foo() -> uint256:
-    return self.g()[extcall Target(msg.sender).f()]
+    return self.g(7)[extcall Target(self).f()]
     """,
-        """
-def g() -> DynArray[uint256, 4]:
+            12,
+        ),
+        (
+            """
+def g(k: uint256) -> DynArray[uint256, 4]:
     x: DynArray[uint256, 4] = [1, 1]
-    x[0] = 0
+    x[0] = k
+    x.append(k + 9)
     return x
 
 @external
 def foo() -> uint256:
-    return self.g()[self.g()[0]]
+    return self.g(3)[self.g(0)[0] + 2]
     """,
+            12,
+        ),
     ],
 )
-def test_index_overlap_compiles(code):
-    compile_code(code)
+def test_index_overlap_compiles(get_contract, code, expected):
+    assert get_contract(code).foo() == expected
 
 
 # both pipelines are pinned explicitly, since the venom CI entries all run a
 # post-cancun evm version
 @pytest.mark.parametrize("experimental", [True, False])
-def test_index_identity_copy_compiles_pre_cancun(experimental):
+def test_index_identity_copy_compiles_pre_cancun(get_contract, experimental):
     # before cancun, legacy copies `x` with the identity precompile, a static
     # call in the index
     code = """
@@ -532,9 +543,11 @@ d: DynArray[uint256, 4]
 
 @external
 def foo(x: Bytes[64]) -> uint256:
+    self.d = [10, 20, 30, 40]
     return self.d[len(concat(x, x)) % 4]
     """
-    compile_code(code, settings=Settings(evm_version="shanghai", experimental_codegen=experimental))
+    settings = Settings(evm_version="shanghai", experimental_codegen=experimental)
+    assert get_contract(code, compiler_settings=settings).foo(b"abc") == 30
 
 
 @pytest.mark.parametrize(
