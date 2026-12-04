@@ -494,6 +494,11 @@ class Len(BuiltinFunctionT):
         arg = Expr(node.args[0], context).ir_node
         if arg.value == "~calldata":
             return IRnode.from_list(["calldatasize"], typ=UINT256_T)
+        if arg.value == "multi":
+            # a list literal (or folded list constant) is not a pointer. copy
+            # it to memory rather than counting its elements, so that the
+            # elements are still evaluated.
+            arg = ensure_in_memory(arg, context)
         return get_bytearray_length(arg)
 
 
@@ -1099,9 +1104,7 @@ class RawCall(BuiltinFunctionT):
         kw = {k.arg: k.value for k in node.keywords}
 
         is_static = kw.get("is_static_call", None)
-        is_static = is_static.get_folded_value() if is_static else False
-
-        if is_static:
+        if is_static is not None and is_static.get_folded_value().value:
             return StateMutability.VIEW
 
         return StateMutability.NONPAYABLE
