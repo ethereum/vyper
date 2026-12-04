@@ -23,7 +23,7 @@ from vyper.semantics.types import (
     is_unbounded_bytestring_type,
     type_contains_unbounded_sequence,
 )
-from vyper.utils import EIP_3860_LIMIT, bytes_to_int
+from vyper.utils import EIP_170_LIMIT, EIP_3860_LIMIT, bytes_to_int
 from vyper.venom.basicblock import IRLiteral, IROperand, IRVariable
 
 if TYPE_CHECKING:
@@ -388,11 +388,13 @@ def lower_raw_create(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     # bytecode, or exact runtime bytecode length + ctor args size for INF.
     runtime_initcode = bytecode_is_unbounded or runtime_ctor_args
 
+    check_eip_3860_limit = runtime_initcode
     if runtime_initcode:
         buf_ptr = ctx.allocate_scratch(ctx.checked_add(bytecode_len, ctor_abi_size))
     else:
         assert isinstance(ctor_abi_size, IRLiteral)
         buf_size = bytecode_typ.maxlen + ctor_abi_size.value
+        check_eip_3860_limit = buf_size > EIP_3860_LIMIT
         buf = ctx.allocate_buffer(buf_size, annotation="raw_create_buf")
         buf_ptr = buf._ptr
 
@@ -422,7 +424,6 @@ def lower_raw_create(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     ctor_salt_op: Optional[IROperand] = None
     if salt_node is not None:
         ctor_salt_op = Expr(salt_node, ctx).lower_value()
-    check_eip_3860_limit = runtime_initcode
     return _emit_create(
         ctx, b, value, buf_ptr, total_len, ctor_salt_op, revert_on_failure, check_eip_3860_limit
     )
@@ -701,10 +702,13 @@ def lower_create_from_blueprint(node: vy_ast.Call, ctx: VenomCodegenContext) -> 
         args_dest = b.add(mem_ofst, codesize)
         ctx.copy_memory_dynamic(args_dest, args_ptr, args_len, args_max_size)
 
-    # Runtime-sized ctor args make total_len runtime-controlled. Oversized
-    # initcode aborts the whole frame at CREATE (EIP-3860), so pre-check the
-    # limit like raw_create does; bounded args keep the static path.
-    return _emit_create(ctx, b, value, mem_ofst, total_len, salt, revert_on_failure, runtime_args)
+    # Oversized initcode aborts the whole frame at CREATE (EIP-3860), so
+    # pre-check the limit when the blueprint plus the maximum encoded args can
+    # exceed it. Blueprint code itself is bounded by the EIP-170 runtime limit.
+    check_eip_3860_limit = args_max_size is None or (EIP_170_LIMIT + args_max_size > EIP_3860_LIMIT)
+    return _emit_create(
+        ctx, b, value, mem_ofst, total_len, salt, revert_on_failure, check_eip_3860_limit
+    )
 
 
 HANDLERS = {
