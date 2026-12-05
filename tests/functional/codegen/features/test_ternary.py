@@ -2,6 +2,7 @@ import dataclasses
 
 import pytest
 
+import vyper.evm.opcodes as evm_opcodes
 from vyper.compiler.settings import OptimizationLevel
 
 simple_cases = [
@@ -349,6 +350,11 @@ def t() -> uint256:
         evm_version=target_evm_version,
         experimental_codegen=False,
     )
+    if (
+        evm_opcodes.EVM_VERSIONS[compiler_settings.evm_version]
+        < evm_opcodes.EVM_VERSIONS[target_evm_version]
+    ):
+        pytest.skip("execution backend does not support the target EVM version")
     c = get_contract(code, compiler_settings=settings)
 
     assert c.t() == 3
