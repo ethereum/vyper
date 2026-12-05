@@ -1,4 +1,8 @@
+import dataclasses
+
 import pytest
+
+from vyper.compiler.settings import OptimizationLevel
 
 simple_cases = [
     (
@@ -320,6 +324,34 @@ def foo(t: bool):
     else:
         assert c.track_taint_x() == 0
         assert c.track_taint_y() == 1
+
+
+@pytest.mark.parametrize("target_evm_version", ["paris", "shanghai"])
+def test_ternary_literal_test_internal_call_static_array(
+    get_contract, compiler_settings, target_evm_version
+):
+    # GH issue 5468: pre-Cancun, the unrolled memory copy used the unoptimized
+    # ternary twice. caching it keeps the dead arm's internal-call symbol unique.
+    code = """
+@internal
+def f() -> uint256[2]:
+    return [1, 2]
+
+@external
+def t() -> uint256:
+    x: uint256[2] = [3, 4]
+    x = x if True else self.f()
+    return x[0]
+    """
+    settings = dataclasses.replace(
+        compiler_settings,
+        optimize=OptimizationLevel.GAS,
+        evm_version=target_evm_version,
+        experimental_codegen=False,
+    )
+    c = get_contract(code, compiler_settings=settings)
+
+    assert c.t() == 3
 
 
 def test_venom_ternary_with_memory_allocation(get_contract):
