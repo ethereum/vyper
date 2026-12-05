@@ -5,7 +5,7 @@ import pytest
 from eth.codecs import abi
 
 from vyper.compiler import compile_code
-from vyper.exceptions import CallViolation
+from vyper.exceptions import CallViolation, CodegenPanic
 
 
 def test_basic_default_default_param_function(get_contract, make_input_bundle):
@@ -410,14 +410,15 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
 @pytest.mark.parametrize("use", ["subscript", "abi_encode"])
 @pytest.mark.parametrize("bound", ["5", "INF"])
 def test_override_returns_narrower_elements(
-    get_contract, make_input_bundle, experimental_codegen, use, bound
+    get_contract, make_input_bundle, request, experimental_codegen, use, bound
 ):
     # the elements of the value returned by the override have a different
     # memory layout than the elements of the abstract return type
     if bound == "INF" and not experimental_codegen:
         pytest.skip("unbounded sequence types require --experimental-codegen")
     if use == "abi_encode" and not experimental_codegen:
-        pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
+        reason = "legacy codegen panics on abi_encode of a value narrower than its type"
+        request.applymarker(pytest.mark.xfail(raises=CodegenPanic, reason=reason))
 
     if use == "subscript":
         return_type = "uint256"

@@ -1,6 +1,8 @@
 import pytest
 from eth.codecs import abi
 
+from vyper.exceptions import CodegenPanic
+
 # a constant can be declared with wider bounds than its value, e.g. a
 # `DynArray[DynArray[uint256, 5], 3]` constant set to a
 # `DynArray[DynArray[uint256, 2], 2]` value. the two types have different
@@ -52,11 +54,14 @@ def iterate() -> DynArray[{wide}, 2]:
 
 @pytest.mark.parametrize("narrow,wide,values", ELEMENT_TYPES)
 @pytest.mark.parametrize("bound", ["3", "INF"])
-def test_abi_encode_constant(get_contract, experimental_codegen, narrow, wide, values, bound):
+def test_abi_encode_constant(
+    get_contract, request, experimental_codegen, narrow, wide, values, bound
+):
     if bound == "INF" and not experimental_codegen:
         pytest.skip("unbounded sequence types require --experimental-codegen")
     if not experimental_codegen:
-        pytest.xfail("legacy codegen panics on abi_encode of a value narrower than its type")
+        reason = "legacy codegen panics on abi_encode of a value narrower than its type"
+        request.applymarker(pytest.mark.xfail(raises=CodegenPanic, reason=reason))
     encoded_t = "Bytes[INF]" if bound == "INF" else "Bytes[1024]"
     code = f"""
 {STRUCT_MEMBER_CONSTANT.format(narrow=narrow, wide=wide, values=values, bound=bound)}
