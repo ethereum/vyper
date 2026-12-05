@@ -1,5 +1,5 @@
 from tests.venom_utils import parse_venom, run_ssa
-from vyper.venom.analysis import IRAnalysesCache
+from vyper.venom.analysis import BasePtrAnalysis, IRAnalysesCache
 from vyper.venom.basicblock import IRLabel, IRVariable
 from vyper.venom.passes import (
     DretDesugarPass,
@@ -878,3 +878,40 @@ def test_internal_return_forwarding_keeps_copy_into_multiply_assigned_destinatio
     assert any(inst.opcode == "mcopy" for inst in insts)
     mload = next(inst for inst in insts if inst.opcode == "mload")
     assert mload.operands[0] == IRVariable("%x")
+
+
+def test_internal_return_forwarding_invalidates_base_ptr_analysis():
+    src = """
+    function caller {
+    caller:
+        %src = alloca 96
+        %dst = alloca 96
+        invoke @callee, %src
+        mcopy %dst, %src, 96
+        %p = add 32, %dst
+        %v = mload %p
+        sink %v
+    }
+
+    function callee {
+    callee:
+        %retbuf = param
+        %retpc = param
+        mstore %retbuf, 7
+        ret %retpc
+    }
+    """
+
+    ctx = parse_venom(src)
+    caller = ctx.get_function(IRLabel("caller"))
+    ctx.get_function(IRLabel("callee"))._has_memory_return_buffer_param = True
+
+    analyses = IRAnalysesCache(caller)
+    stale = analyses.request_analysis(BasePtrAnalysis)
+    assert stale.ptr_from_op(IRVariable("%p")).base_alloca.inst.output == IRVariable("%dst")
+
+    InternalReturnCopyForwardingPass(analyses, caller).run_pass()
+
+    fresh = analyses.request_analysis(BasePtrAnalysis)
+    assert fresh is not stale
+    assert fresh.ptr_from_op(IRVariable("%p")).base_alloca.inst.output == IRVariable("%src")
