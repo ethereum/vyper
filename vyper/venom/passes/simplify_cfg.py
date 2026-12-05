@@ -104,8 +104,22 @@ class SimplifyCFGPass(IRPass):
             return
         self.visited.add(bb)
 
-        for bb_out in self.cfg.cfg_out(bb):
-            self._collapse_chained_blocks_r(bb_out)
+        # Recursive simplification can mutate this block's successors through a
+        # loop back-edge. Iterate over snapshots, skip successors which were
+        # merged away, and rescan so their replacements are still visited.
+        processed: OrderedSet[IRBasicBlock] = OrderedSet()
+        while True:
+            unprocessed = [bb_out for bb_out in self.cfg.cfg_out(bb) if bb_out not in processed]
+            if len(unprocessed) == 0:
+                break
+
+            for bb_out in unprocessed:
+                processed.add(bb_out)
+                if not self.function.has_basic_block(bb.label.name):
+                    return
+                if bb_out not in self.cfg.cfg_out(bb):
+                    continue
+                self._collapse_chained_blocks_r(bb_out)
 
     def _collapse_chained_blocks(self, entry: IRBasicBlock):
         """
