@@ -251,6 +251,49 @@ def foo() -> int256:
     assert c.foo() == expected
 
 
+def test_shift_builtin_large_unsigned_amount(get_contract):
+    # an unsigned shift amount with the top bit set is a left shift by
+    # >= 256, not a right shift
+    code = """
+@external
+def foo(x: uint256, y: uint256) -> uint256:
+    return shift(x, y)
+
+@external
+def bar(x: int256, y: uint256) -> int256:
+    return shift(x, y)
+
+@external
+def baz(x: uint256, y: uint8) -> uint256:
+    return shift(x, y)
+    """
+    c = get_contract(code)
+    for y in (256, 2**255, 2**256 - 1):
+        assert c.foo(256, y) == 0
+        assert c.bar(-1, y) == 0
+    assert c.foo(1, 255) == 2**255
+    assert c.bar(-1, 255) == SizeLimits.MIN_INT256
+    assert c.baz(1, 255) == 2**255
+    assert c.baz(3, 128) == 3 << 128
+
+
+def test_shift_builtin_negative_signed_amount(get_contract):
+    code = """
+@external
+def foo(x: uint256, y: int256) -> uint256:
+    return shift(x, y)
+
+@external
+def bar(x: int256, y: int256) -> int256:
+    return shift(x, y)
+    """
+    c = get_contract(code)
+    assert c.foo(256, -1) == 128
+    assert c.foo(256, 1) == 512
+    assert c.bar(-4, -1) == -2
+    assert c.bar(-1, -256) == -1
+
+
 def test_precedence(get_contract):
     code = """
 @external
