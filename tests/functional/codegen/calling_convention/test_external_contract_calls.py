@@ -2491,6 +2491,111 @@ def run(callee: address) -> uint256:
     assert caller.x() == 99
 
 
+# return types which need no clamping, so the returndata buffer is used
+# in place, and the default value is copied into it (GH 5459).
+@pytest.mark.parametrize(
+    "typ,default,other",
+    [
+        ("uint256[2]", "[3, 4]", "[5, 6]"),
+        ("int256[2][2]", "[[-1, 2], [3, -4]]", "[[5, 6], [7, 8]]"),
+        ("S", "S(a=3, b=keccak256('x'))", "S(a=5, b=keccak256('y'))"),
+        # needs clamping, decoded into a separate buffer
+        ("T", "T(a=3, b=empty(address))", "T(a=5, b=0x000000000000000000000000000000000000dEaD)"),
+    ],
+)
+@pytest.mark.parametrize("location", ["storage", "memory"])
+def test_default_return_value_variable(get_contract, typ, default, other, location):
+    if location == "storage":
+        decl = f"v: {typ}"
+        init = f"self.v = {default}"
+        var = "self.v"
+    else:
+        decl = ""
+        init = f"v: {typ} = {default}"
+        var = "v"
+
+    types = """
+struct S:
+    a: uint256
+    b: bytes32
+
+struct T:
+    a: uint256
+    b: address
+    """
+
+    empty_code = """
+@external
+def f():
+    pass
+    """
+
+    returns_code = f"""
+{types}
+
+@external
+def f() -> {typ}:
+    return {other}
+    """
+
+    code = f"""
+{types}
+
+interface I:
+    def f() -> {typ}: nonpayable
+
+{decl}
+
+@external
+def get_default() -> {typ}:
+    return {default}
+
+@external
+def get_other() -> {typ}:
+    return {other}
+
+@external
+def g(t: address) -> {typ}:
+    {init}
+    return extcall I(t).f(default_return_value={var})
+    """
+
+    empty = get_contract(empty_code)
+    returns = get_contract(returns_code)
+    c = get_contract(code)
+
+    # empty returndata: the default value is used
+    assert c.g(empty.address) == c.get_default()
+    # non-empty returndata is not stomped
+    assert c.g(returns.address) == c.get_other()
+
+
+def test_default_return_value_tuple(get_contract):
+    empty_code = """
+@external
+def f():
+    pass
+    """
+
+    code = """
+interface I:
+    def f() -> (uint256, uint256): nonpayable
+
+@internal
+def h() -> (uint256, uint256):
+    return 1, 2
+
+@external
+def g(t: address) -> (uint256, uint256):
+    return extcall I(t).f(default_return_value=self.h())
+    """
+
+    empty = get_contract(empty_code)
+    c = get_contract(code)
+
+    assert c.g(empty.address) == (1, 2)
+
+
 def test_external_call_kwarg_source_order(env, get_contract, experimental_codegen):
     code = """
 interface Foo:
