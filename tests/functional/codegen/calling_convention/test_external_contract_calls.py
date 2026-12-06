@@ -2452,6 +2452,53 @@ def bar(foo: Foo):
     c.bar(bad_2.address)
 
 
+@pytest.mark.parametrize("location", ["storage", "memory"])
+def test_default_return_value_static_array(get_contract, location):
+    # regression test for GH issue 5459
+    callee_code = """
+@external
+def no_return():
+    pass
+
+@external
+def two_values() -> uint256[2]:
+    return [3, 4]
+    """
+
+    if location == "storage":
+        setup, default = "", "self.u"
+    else:
+        setup, default = "u: uint256[2] = self.u", "u"
+
+    caller_code = f"""
+interface Callee:
+    def no_return() -> uint256[2]: nonpayable
+    def two_values() -> uint256[2]: nonpayable
+
+u: uint256[2]
+
+@deploy
+def __init__():
+    self.u = [1, 2]
+
+@external
+def no_return(t: address) -> uint256[2]:
+    {setup}
+    return extcall Callee(t).no_return(default_return_value={default})
+
+@external
+def two_values(t: address) -> uint256[2]:
+    {setup}
+    return extcall Callee(t).two_values(default_return_value={default})
+    """
+
+    callee = get_contract(callee_code)
+    caller = get_contract(caller_code)
+
+    assert caller.no_return(callee.address) == [1, 2]
+    assert caller.two_values(callee.address) == [3, 4]
+
+
 def test_default_return_value_reads_storage_before_empty_returndata_call(
     get_contract, experimental_codegen
 ):
