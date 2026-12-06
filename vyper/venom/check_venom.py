@@ -798,7 +798,9 @@ def find_calling_convention_errors(context: IRContext) -> list[VenomError]:
                 arities = ret_arities[callee]
 
                 if len(arities) == 0:
-                    expected_num = 0
+                    # the callee never returns (e.g. its body always
+                    # reverts), so the caller may bind any number of outputs
+                    continue
                 elif len(arities) == 1:
                     expected_num = next(iter(arities))
                 else:

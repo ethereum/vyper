@@ -67,6 +67,27 @@ def test_invoke_arity_match_one():
     check_calling_convention(ctx)
 
 
+def test_invoke_arity_callee_never_returns():
+    # GH issue 5460: a callee without any `ret` never returns, so the call
+    # site may bind any number of outputs
+    src = """
+    function main {
+    main:
+        %p = source
+        %ret = invoke @f, %p
+        sink %ret
+    }
+
+    function f {
+    main:
+        %p = param
+        revert 0, 0
+    }
+    """
+    ctx = parse_venom(src)
+    check_calling_convention(ctx)
+
+
 def test_invoke_arity_mismatch_too_few_outputs():
     src = """
     function main {
