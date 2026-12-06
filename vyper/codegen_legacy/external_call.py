@@ -153,7 +153,14 @@ def _unpack_returndata(buf, fn_type, call_kwargs, contract_address, context, exp
         stomp_return_buffer = ["seq"]
         if not call_kwargs.skip_contract_check:
             stomp_return_buffer.append(_extcodesize_check(contract_address))
-        stomp_return_buffer.append(make_setter(return_buf, override_value))
+        stomp_target = return_buf
+        if stomp_target.encoding != Encoding.VYPER:
+            # return_buf is the raw returndata buffer, which is only used
+            # directly when no clamping is needed, i.e. the return type is
+            # static and its ABI layout is the same as its vyper layout.
+            stomp_target = copy.copy(return_buf)
+            stomp_target.encoding = Encoding.VYPER
+        stomp_return_buffer.append(make_setter(stomp_target, override_value))
         unpacker = ["if", ["eq", "returndatasize", 0], stomp_return_buffer, unpacker]
 
     unpacker = ["seq", unpacker, return_buf]
