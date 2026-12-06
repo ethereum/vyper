@@ -856,3 +856,35 @@ def q() -> uint256:
     """
     c = get_contract(code)
     assert c.q() == 1
+
+
+def test_internal_call_to_function_that_always_reverts(get_contract, tx_failed):
+    # GH issue 5460
+    code = """
+@internal
+def f() -> uint256:
+    raise "nope"
+
+@internal
+def h(x: uint256) -> (uint256, bool):
+    assert x > 100
+    raise
+
+@external
+def g():
+    self.f()
+
+@external
+def k(x: uint256) -> uint256:
+    a: uint256 = 0
+    b: bool = False
+    a, b = self.h(x)
+    return a
+    """
+    c = get_contract(code)
+    with tx_failed(exc_text="nope"):
+        c.g()
+    with tx_failed():
+        c.k(1)
+    with tx_failed():
+        c.k(1000)
