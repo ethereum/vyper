@@ -1667,25 +1667,11 @@ class VenomCodegenContext:
             return
 
         if isinstance(typ, DArrayT):
-            length = load_word(slot)
-            assert isinstance(buf, IRVariable)
-            b.mstore(buf, length)
-
-            elem_typ = typ.value_type
-            src_data = b.add(slot, IRLiteral(1))
-            dst_data = b.add(buf, IRLiteral(32))
-            if not elem_typ.abi_type.is_dynamic():
-                elem_words = elem_typ.storage_size_in_words
-                word_count = b.mul(length, IRLiteral(elem_words))
-                self._word_copy_loop(
-                    src_data, dst_data, word_count, load_word, b.mstore, 1, 32, prefix
-                )
-            else:
-                self._copy_array_elements_to_memory(src_data, dst_data, elem_typ, length, transient)
+            self._copy_dynarray_to_memory(slot, buf, typ, transient)
             return
 
         if isinstance(typ, SArrayT):
-            self._copy_array_elements_to_memory(
+            self._copy_elements_to_memory(
                 slot, buf, typ.value_type, IRLiteral(typ.count), transient
             )
             return
@@ -1700,7 +1686,32 @@ class VenomCodegenContext:
             mem_ofst += member_t.memory_bytes_required
             slot_ofst += member_t.storage_size_in_words
 
-    def _copy_array_elements_to_memory(
+    def _copy_dynarray_to_memory(
+        self, slot: IROperand, buf: IROperand, typ: DArrayT, transient: bool
+    ) -> None:
+        """Copy DynArray from slots to memory, reading only length + actual elements."""
+        b = self.builder
+        if transient:
+            load_word, prefix = b.tload, "t2m"
+        else:
+            load_word, prefix = b.sload, "s2m"
+
+        length = load_word(slot)
+        assert isinstance(buf, IRVariable)
+        b.mstore(buf, length)
+
+        # elements start after the length word, in storage and in memory
+        src_data = b.add(slot, IRLiteral(1))
+        dst_data = b.add(buf, IRLiteral(32))
+        elem_typ = typ.value_type
+        if not elem_typ.abi_type.is_dynamic():
+            elem_words = elem_typ.storage_size_in_words
+            word_count = b.mul(length, IRLiteral(elem_words))
+            self._word_copy_loop(src_data, dst_data, word_count, load_word, b.mstore, 1, 32, prefix)
+        else:
+            self._copy_elements_to_memory(src_data, dst_data, elem_typ, length, transient)
+
+    def _copy_elements_to_memory(
         self,
         slot: IROperand,
         buf: IROperand,
@@ -1708,7 +1719,8 @@ class VenomCodegenContext:
         count: IROperand,
         transient: bool,
     ) -> None:
-        """Copy `count` array elements from slots to memory, element by element."""
+        """Copy `count` array elements of type `elem_typ` from the slots
+        starting at `slot` to memory `buf`, each by `_load_slots_to_memory`."""
         b = self.builder
         elem_mem_size = elem_typ.memory_bytes_required
         elem_words = elem_typ.storage_size_in_words
