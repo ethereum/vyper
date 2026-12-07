@@ -208,18 +208,16 @@ def _emits_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool) -> bo
     return False
 
 
-def index_calls_out(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
-    """Return True if `index` can make a call which may modify a variable
-    `base` reads, by reentering.
+def _reentrancy_can_modify(var: VarInfo) -> bool:
+    # a reentrant call can't modify memory, calldata, constants or immutables
+    return var.is_state_variable() and var.modifiability == Modifiability.MODIFIABLE
 
-    Like legacy codegen, only declared variables other than constants
-    count, so `C[extcall t.f()]` for a constant `C` compiles, and so does
-    `self.g()[extcall t.f()]` for an internal `g` which reads no state
-    variable (the environment variable `self` has no declaration).
-    """
+
+def index_calls_out(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
+    """Return True if `index` can make a call which may modify a state
+    variable `base` reads, by reentering."""
     return any(
-        a.variable.decl_node is not None and a.variable.modifiability != Modifiability.CONSTANT
-        for a in get_expr_reads_with_overrides(base)
+        _reentrancy_can_modify(a.variable) for a in get_expr_reads_with_overrides(base)
     ) and contains_writeable_call(index)
 
 
@@ -252,7 +250,7 @@ def augassign_calls_out(target: vy_ast.ExprNode, value: vy_ast.ExprNode) -> bool
     """Return True if `value` can make a call which may modify a state
     variable `target` is in, by reentering."""
     return any(
-        var.is_state_variable() for var in _augassign_target_bases(target)
+        _reentrancy_can_modify(var) for var in _augassign_target_bases(target)
     ) and contains_writeable_call(value)
 
 

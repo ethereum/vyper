@@ -443,12 +443,17 @@ def foo() -> uint256:
         "self.d[convert(create_forwarder_to(msg.sender), uint256) % 4]",
         "self.d[convert(raw_call(msg.sender, b'', max_outsize=32), uint256) % 4]",
         "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=False), uint256)]",
+        "self.d[P(a=0, b=extcall Target(msg.sender).f()).a]",
     ],
 )
 def test_index_calling_out_rejected(expr):
     code = f"""
 interface Target:
     def f() -> uint256: nonpayable
+
+struct P:
+    a: uint256
+    b: uint256
 
 d: DynArray[uint256, 4]
 
@@ -470,11 +475,11 @@ def foo() -> uint256:
 @pytest.mark.parametrize(
     "expr",
     [
-        "self.d[staticcall Target(msg.sender).f()]",
-        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=True), uint256)]",
+        "self.d[staticcall Target(self).f()]",
+        "self.d[convert(raw_call(self, method_id('f()'), max_outsize=32, is_static_call=True), uint256)]",  # noqa: E501
     ],
 )
-def test_index_static_call_compiles(expr):
+def test_index_static_call_compiles(get_contract, expr):
     # a static call can't modify `self.d`
     code = f"""
 interface Target:
@@ -483,10 +488,58 @@ interface Target:
 d: DynArray[uint256, 4]
 
 @external
+@view
+def f() -> uint256:
+    return 1
+
+@external
 def foo() -> uint256:
+    self.d = [10, 20]
     return {expr}
     """
-    compile_code(code)
+    assert get_contract(code).foo() == 20
+
+
+# a reentrant call can't modify memory, calldata or immutables
+_REENTRANT_TARGET = """
+interface Target:
+    def f() -> uint256: nonpayable
+
+@external
+def f() -> uint256:
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        _REENTRANT_TARGET + """
+@external
+def foo() -> uint256:
+    x: DynArray[uint256, 4] = [10, 20]
+    return x[extcall Target(self).f()]
+    """,
+        _REENTRANT_TARGET + """
+@external
+def foo(x: DynArray[uint256, 4] = [10, 20]) -> uint256:
+    return x[extcall Target(self).f()]
+    """,
+        _REENTRANT_TARGET + """
+X: immutable(uint256[2])
+
+@deploy
+def __init__():
+    X = [10, 20]
+
+@external
+def foo() -> uint256:
+    return X[extcall Target(self).f()]
+    """,
+    ],
+)
+def test_index_calling_out_non_state_base_compiles(get_contract, code):
+    assert get_contract(code).foo() == 20
 
 
 @pytest.mark.parametrize(
