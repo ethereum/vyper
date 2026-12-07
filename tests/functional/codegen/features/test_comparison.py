@@ -167,3 +167,22 @@ def foo(a: int256) -> int256:
         y = (a % 2**256) % (2**256 - 2)
         y = y - 2**256 if y >= 2**255 else y
         assert c.foo(a) == (y > 0) - (y < 0)
+
+def test_unsigned_compare(get_contract):
+    """
+    This code create an compile time assertion
+    for experimental codegen
+    https://github.com/vyperlang/vyper/issues/5488    
+    it was cause by compare of unsigned (x) which
+    should be always false but since the compare
+    that the codegen venom emited was signed
+    compare which triggered static assert.
+    """
+    code = """
+@external
+def f(x: uint8):
+    if x < 0:
+        y: int8 = convert(x, int8)
+    """
+
+    _ = get_contract(code)
