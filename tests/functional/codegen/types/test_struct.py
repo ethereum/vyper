@@ -140,3 +140,29 @@ def foo() -> (uint256, DynArray[uint256, 3]):
     """
     c = get_contract(code)
     assert c.foo() == (3, [4, 5])
+
+
+def test_struct_literal_member_in_list_literal_reads_before_write(get_contract):
+    # the other members of the struct literal must read `x` before `x` is
+    # overwritten by the assignment
+    code = """
+struct S:
+    a: uint256
+    b: uint256
+
+rec: public(uint256)
+
+@internal
+def r(v: uint256) -> uint256:
+    self.rec = v
+    return 0
+
+@external
+def foo() -> uint256[2]:
+    x: uint256[2] = [1, 1]
+    x = [S(a=7, b=0).a, S(a=8, b=self.r(x[0])).a]
+    return x
+    """
+    c = get_contract(code)
+    assert c.foo() == [7, 8]
+    assert c.rec() == 1
