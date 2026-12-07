@@ -8,15 +8,17 @@ DYNAMIC_TYPES = [
     ("String[480000]", "ab"),
 ]
 
+# large enough that copying full storage capacity would exceed the test's
+# 30m gas budget, small enough for low-optimization memory expansion
 NESTED_TYPES = """
 struct Inner:
-    values: DynArray[uint256, 15000]
-    text: String[480000]
+    values: DynArray[uint256, 5000]
+    text: String[160000]
 
 struct Outer:
     inner: Inner
-    rows: DynArray[DynArray[uint256, 15000], 2]
-    note: Bytes[480000]
+    rows: DynArray[DynArray[uint256, 5000], 2]
+    note: Bytes[160000]
 """
 
 
