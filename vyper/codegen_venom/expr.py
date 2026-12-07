@@ -93,7 +93,7 @@ class _CallKwargs:
 ENVIRONMENT_VARIABLES = {"block", "msg", "tx", "chain"}
 
 
-def _subscript_read_write_overlap(base_node: vy_ast.ExprNode, index_node: vy_ast.ExprNode) -> bool:
+def subscript_read_write_overlap(base_node: vy_ast.ExprNode, index_node: vy_ast.ExprNode) -> bool:
     # The base is evaluated before the index. Detect an index expression
     # which can mutate variables used to derive that base.
     return index_writes_base(base_node, index_node) or index_calls_out(base_node, index_node)
@@ -993,7 +993,7 @@ class Expr:
         base_typ = node.value._metadata["type"]
 
         # semantic analysis rejects these
-        assert not _subscript_read_write_overlap(node.value, node.slice)
+        assert not subscript_read_write_overlap(node.value, node.slice)
 
         base_vv = Expr(node.value, self.ctx, as_ptr=self.as_ptr).lower()
         index = Expr(node.slice, self.ctx).lower_value()
@@ -1279,7 +1279,7 @@ class Expr:
     ) -> VyperValue:
         """Consume a live reference after an expression that may invalidate it."""
         reference = value.reference
-        if reference is None or not _subscript_read_write_overlap(derived_from, evaluated):
+        if reference is None or not subscript_read_write_overlap(derived_from, evaluated):
             return value
         ptr, reference = reference.resolve(self.ctx, value.operand)
         assert value.location is not None
