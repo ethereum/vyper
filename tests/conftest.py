@@ -173,7 +173,7 @@ def make_file(tmp_path):
     def fn(file_name, file_contents):
         path = tmp_path / file_name
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w") as f:
+        with path.open("w", encoding="utf-8") as f:
             f.write(file_contents)
 
         return path

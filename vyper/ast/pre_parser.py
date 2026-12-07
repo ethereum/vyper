@@ -1,6 +1,7 @@
 import enum
 import io
 import re
+import types
 from collections import defaultdict
 from tokenize import COMMENT, NAME, OP, STRING, TokenError, TokenInfo, tokenize, untokenize
 from typing import Optional
@@ -14,6 +15,7 @@ from vyper.compiler.settings import OptimizationLevel, Settings
 # evm-version pragma
 from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import PragmaException, SyntaxException, VersionException
+from vyper.warnings import vyper_warn
 
 
 def validate_version_pragma(version_str: str, location: tuple[str, int, int]) -> None:
@@ -319,8 +321,15 @@ class PreParser:
                     validate_version_pragma(compiler_version, (code, *start))
                     settings.compiler_version = compiler_version
 
-                if contents.startswith("pragma "):
+                elif contents.startswith("pragma "):
                     _parse_pragma(contents, settings, self._is_interface, code, start)
+
+                elif "pragma" in contents.casefold():
+                    msg = "comment contains `pragma`, but is not a valid pragma"
+                    loc = types.SimpleNamespace(
+                        lineno=lineno, col_offset=col, full_source_code=code
+                    )  # TODO: Create an actual object for this
+                    vyper_warn(msg, loc)
 
             if typ == NAME and string in ("class", "yield"):
                 raise SyntaxException(
