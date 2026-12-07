@@ -336,7 +336,7 @@ def check_module_uses(node: vy_ast.ExprNode) -> Optional[ModuleInfo]:
             # in the future to be more specific about exactly which state is
             # used, although that requires threading a bit more context into
             # this function.
-            msg += " use of the `@nonreentrant` decorator is also considered"
+            msg += " calling a nonreentrant or abstract method is also considered"
             msg += " state access"
 
             hint = f"add `uses: {module_info.alias}` or "
@@ -397,7 +397,10 @@ def _shorten_call_path(
     curr_t = func_t
     while curr_t.is_abstract:
         override_t = curr_t.overridden_by
-        assert override_t is not None  # ensured by `_check_overrides`
+        if override_t is None:
+            # no override selected (the module is not initialized),
+            # the error is reported by the global initializes check
+            break
         curr_t = override_t
         assert isinstance(curr_t.ast_def, vy_ast.FunctionDef)
         override_chain.append(curr_t.ast_def.module_node)
@@ -1161,8 +1164,11 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
             if self.function_analyzer:
                 self._check_call_mutability(func_type.mutability)
 
-                if func_type.uses_state():
+                if func_type.requires_uses():
                     self.function_analyzer._handle_module_access(node.func)
+
+                if func_type.is_abstract or func_type.calls_abstract:
+                    self.func.calls_abstract = True
 
                 if func_type.is_abstract:
                     # calls to abstract functions always have the form other_module.foo()

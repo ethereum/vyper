@@ -818,6 +818,32 @@ def some_method() -> uint256:
     assert e.value.hint == expected_hint
 
 
+def test_uninitialized_abstract_module_can_be_imported(make_input_bundle):
+    """Test that an abstract module which is never initialized needs no override"""
+    contract = """
+import foo
+
+@external
+def bar() -> uint256:
+    return foo.helper(foo.X)
+    """
+
+    foo = """
+X: constant(uint256) = 7
+
+@abstract
+def some_method() -> uint256: ...
+
+@pure
+def helper(x: uint256) -> uint256:
+    return x + 1
+    """
+
+    input_bundle = make_input_bundle({"foo.vy": foo})
+
+    compile_code(contract, input_bundle=input_bundle)
+
+
 def test_uninitialized_override_signature_is_checked(make_input_bundle):
     """Test that an override is validated even when it is not selected"""
     contract = """
@@ -848,7 +874,7 @@ def some_method() -> int256:
 
 
 def test_multiple_uninitialized_overrides(make_input_bundle, tmp_path):
-    """Test that the hint lists every candidate when none of them is initialized"""
+    """Test that the hint lists every candidate initializer when none of them is initialized"""
     contract = """
 import foo
 import bar_override
@@ -888,13 +914,14 @@ def some_method() -> uint256:
         {"foo.vy": foo, "bar_override.vy": bar_override, "baz_override.vy": baz_override}
     )
 
-    with pytest.raises(FunctionDeclarationException) as e:
+    with pytest.raises(InitializerException) as e:
         compile_code(contract, input_bundle=input_bundle)
 
+    foo_path = (tmp_path / "foo.vy").as_posix()
     bar_path = (tmp_path / "bar_override.vy").as_posix()
     baz_path = (tmp_path / "baz_override.vy").as_posix()
 
-    assert e.value.message == "Abstract function was not overridden"
+    assert e.value.message == f"module `{foo_path}` is used but never initialized!"
     expected_hint = "did you forget to `initializes:` one of the following modules?"
     expected_hint += f" `{bar_path}`, `{baz_path}`"
     assert e.value.hint == expected_hint

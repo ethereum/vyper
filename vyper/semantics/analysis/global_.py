@@ -3,6 +3,7 @@ from collections import defaultdict
 from vyper import ast as vy_ast
 from vyper.exceptions import CompilerPanic, ExceptionList, InitializerException, StructureException
 from vyper.semantics.analysis.base import InitializesInfo, UsesInfo
+from vyper.semantics.analysis.imports import ImportAnalyzer
 from vyper.semantics.types.base import TYPE_T, VyperType
 from vyper.semantics.types.infinity import type_contains_unbounded_sequence
 from vyper.semantics.types.module import ModuleT
@@ -11,8 +12,10 @@ from vyper.semantics.types.primitives import AddressT
 _LEGACY_UNBOUNDED_MSG = "unbounded sequence types require --experimental-codegen"
 
 
-def validate_compilation_target(module_t: ModuleT, experimental_codegen: bool = False) -> None:
-    _validate_global_initializes_constraint(module_t)
+def validate_compilation_target(
+    module_t: ModuleT, imports: ImportAnalyzer, experimental_codegen: bool = False
+) -> None:
+    _validate_global_initializes_constraint(module_t, imports)
     if not experimental_codegen:
         validate_legacy_codegen_target(module_t)
 
@@ -206,7 +209,7 @@ def _collect_initialized_modules_r(module_t, seen=None) -> dict[ModuleT, Initial
 
 # validate that each module which is `used` in the import graph is
 # `initialized`.
-def _validate_global_initializes_constraint(module_t: ModuleT):
+def _validate_global_initializes_constraint(module_t: ModuleT, imports: ImportAnalyzer):
     all_used_modules = _collect_used_modules_r(module_t)
     all_initialized_modules = _collect_initialized_modules_r(module_t)
 
@@ -226,6 +229,16 @@ def _validate_global_initializes_constraint(module_t: ModuleT):
                 else:
                     module_str = f"`{module_t}`"
                 hint = f"add `initializes: {found_module.alias}` to {module_str}"
+
+            # if some modules initialize it, suggest initializing one of them instead
+            initializers = [
+                m._metadata["type"]
+                for m in imports.seen
+                if any(i.module_info.module_t == u for i in m._metadata["type"].initialized_modules)
+            ]
+            if len(initializers) > 0:
+                modules = ", ".join(f"`{m}`" for m in initializers)
+                hint = f"did you forget to `initializes:` one of the following modules? {modules}"
 
             err_list.append(InitializerException(msg, *uses, hint=hint))
 

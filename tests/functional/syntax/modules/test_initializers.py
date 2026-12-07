@@ -20,7 +20,7 @@ from vyper.exceptions import (
     UndeclaredDefinition,
 )
 
-from .helpers import NONREENTRANT_NOTE
+from .helpers import NONREENTRANT_OR_ABSTRACT_NOTE
 
 
 def test_initialize_uses(make_input_bundle):
@@ -483,7 +483,7 @@ initializes: lib1
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -520,7 +520,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -561,7 +561,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -606,7 +606,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -641,7 +641,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -682,7 +682,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -726,7 +726,7 @@ def __init__():
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -765,7 +765,7 @@ initializes: lib1
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -804,7 +804,7 @@ def foo(new_value: uint256):
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib2` or `initializes: lib2` as a "
     expected_hint += "top-level statement to your contract"
@@ -846,7 +846,7 @@ def foo(new_value: uint256):
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib2` or `initializes: lib2` as a "
     expected_hint += "top-level statement to your contract"
@@ -889,7 +889,7 @@ def foo(new_value: uint256):
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib2` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib2` or `initializes: lib2` as a "
     expected_hint += "top-level statement to your contract"
@@ -923,7 +923,7 @@ def foo(new_value: uint256):
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -1430,7 +1430,7 @@ def foo():
     """
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=nonreentrant_library_bundle)
-    assert e.value._message == f"Cannot access `{lib}` state!" + NONREENTRANT_NOTE
+    assert e.value._message == f"Cannot access `{lib}` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
     hint = f"add `uses: {lib}` or `initializes: {lib}` as a top-level statement to your contract"
     assert e.value._hint == hint
     assert e.value.annotations[0].lineno == 4
@@ -1447,7 +1447,7 @@ def foo():
     """
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=nonreentrant_library_bundle)
-    assert e.value._message == f"Cannot access `{lib}` state!" + NONREENTRANT_NOTE
+    assert e.value._message == f"Cannot access `{lib}` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     hint = f"add `uses: {lib}` or `initializes: {lib}` as a top-level statement to your contract"
     assert e.value._hint == hint
@@ -1718,20 +1718,81 @@ def bar() -> uint256:
     """
     input_bundle = make_input_bundle({"abstract_m.vy": abstract_m, "override_m.vy": override_m})
 
-    with pytest.raises(FunctionDeclarationException) as e:
+    with pytest.raises(InitializerException) as e:
         compile_code(contract, input_bundle=input_bundle)
 
-    path = (tmp_path / "override_m.vy").as_posix()
+    path = (tmp_path / "abstract_m.vy").as_posix()
+    override_path = (tmp_path / "override_m.vy").as_posix()
 
-    assert e.value.message == "Abstract function was not overridden"
-    expected_hint = f"did you forget to `initializes:` one of the following modules? `{path}`"
+    assert e.value.message == f"module `{path}` is used but never initialized!"
+    expected_hint = "did you forget to `initializes:` one of the following modules?"
+    expected_hint += f" `{override_path}`"
     assert e.value.hint == expected_hint
 
 
 def test_stateful_indirect_override_without_initializes(make_input_bundle, tmp_path):
     # root -calls-> lib_ext -calls abstract-> abstract_m
-    # root -imports-> lib_ext -overrides-> abstract_m
-    # but no-one initializes lib_ext, so abstract_m is never initialized
+    # root -imports-> lib_impl -overrides-> abstract_m
+    # calling an abstract method is a state access, so `lib_ext.foo()` uses
+    # `lib_ext` state, which root does not own
+    abstract_m = """
+counter: uint256
+
+@abstract
+def bump(): ...
+    """
+
+    lib_impl = """
+import abstract_m
+
+initializes: abstract_m
+
+@override(abstract_m)
+def bump():
+    abstract_m.counter += 1
+    """
+
+    lib_ext = """
+import abstract_m
+
+uses: abstract_m
+
+def foo():
+    abstract_m.bump()
+    """
+
+    contract = """
+import abstract_m
+import lib_impl
+import lib_ext
+
+initializes: lib_ext[abstract_m := abstract_m]
+# initializes: lib_impl  # without this, there is no override for `bump`
+
+@external
+def foo():
+    lib_ext.foo()
+    """
+
+    input_bundle = make_input_bundle(
+        {"abstract_m.vy": abstract_m, "lib_impl.vy": lib_impl, "lib_ext.vy": lib_ext}
+    )
+
+    with pytest.raises(InitializerException) as e:
+        compile_code(contract, input_bundle=input_bundle)
+
+    abstract_m_path = (tmp_path / "abstract_m.vy").as_posix()
+    lib_impl_path = (tmp_path / "lib_impl.vy").as_posix()
+
+    assert e.value.message == f"module `{abstract_m_path}` is used but never initialized!"
+    expected_hint = "did you forget to `initializes:` one of the following modules?"
+    expected_hint += f" `{lib_impl_path}`"
+    assert e.value.hint == expected_hint
+
+
+def test_call_to_function_calling_abstract_requires_ownership(make_input_bundle):
+    # contract -calls-> lib_ext -calls abstract-> abstract_m
+    # contract -imports-> lib_impl -overrides-> abstract_m
     abstract_m = """
 counter: uint256
 
@@ -1762,7 +1823,9 @@ def foo():
 import lib_impl
 import lib_ext
 
-# initializes: lib_impl  # without this, there is no override for `bump`
+# Needs both to work, but used to slip through when neither was present
+# initializes: lib_impl
+# initializes: lib_ext
 
 @external
 def foo():
@@ -1773,14 +1836,12 @@ def foo():
         {"abstract_m.vy": abstract_m, "lib_impl.vy": lib_impl, "lib_ext.vy": lib_ext}
     )
 
-    with pytest.raises(FunctionDeclarationException) as e:
+    with pytest.raises(ImmutableViolation) as e:
         compile_code(contract, input_bundle=input_bundle)
 
-    lib_impl_path = (tmp_path / "lib_impl.vy").as_posix()
-
-    assert e.value.message == "Abstract function was not overridden"
-    expected_hint = "did you forget to `initializes:` one of the following modules?"
-    expected_hint += f" `{lib_impl_path}`"
+    assert e.value._message == "Cannot access `lib_ext` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
+    expected_hint = "add `uses: lib_ext` or `initializes: lib_ext` as a top-level statement"
+    expected_hint += " to your contract"
     assert e.value.hint == expected_hint
 
 
@@ -1979,12 +2040,13 @@ def test_foo() -> uint256:
         {"abstract_module.vy": abstract_module, "override_module.vy": override_module}
     )
 
-    with pytest.raises(FunctionDeclarationException) as e:
+    with pytest.raises(InitializerException) as e:
         compile_code(contract, input_bundle=input_bundle)
 
+    path = (tmp_path / "abstract_module.vy").as_posix()
     override_path = (tmp_path / "override_module.vy").as_posix()
 
-    assert e.value.message == "Abstract function was not overridden"
+    assert e.value.message == f"module `{path}` is used but never initialized!"
     expected_hint = "did you forget to `initializes:` one of the following modules?"
     expected_hint += f" `{override_path}`"
     assert e.value.hint == expected_hint

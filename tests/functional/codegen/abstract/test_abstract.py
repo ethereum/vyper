@@ -686,6 +686,61 @@ def some_method() -> uint256:
     assert c.call_it() == expected
 
 
+def test_indirect_abstract_call_through_initialized_module(get_contract, make_input_bundle):
+    # root -initializes-> lib_impl -overrides-> abstract_m
+    # root -initializes-> lib_ext -calls abstract-> abstract_m
+    # calling an abstract method is a state access, so root must own `lib_ext`
+    abstract_m = """
+counter: uint256
+
+@abstract
+def bump(): ...
+    """
+
+    lib_impl = """
+import abstract_m
+
+initializes: abstract_m
+
+@override(abstract_m)
+def bump():
+    abstract_m.counter += 1
+    """
+
+    lib_ext = """
+import abstract_m
+
+uses: abstract_m
+
+def foo():
+    abstract_m.bump()
+    """
+
+    contract = """
+import abstract_m
+import lib_impl
+import lib_ext
+
+uses: abstract_m
+initializes: lib_impl
+initializes: lib_ext[abstract_m := abstract_m]
+
+@external
+def foo() -> uint256:
+    lib_ext.foo()
+    lib_ext.foo()
+    return abstract_m.counter
+    """
+
+    input_bundle = make_input_bundle(
+        {"abstract_m.vy": abstract_m, "lib_impl.vy": lib_impl, "lib_ext.vy": lib_ext}
+    )
+
+    c = get_contract(contract, input_bundle=input_bundle)
+
+    assert c.foo() == 2
+
+
 OVERRIDE_DEFAULT_PARAM_CALLS = [
     (
         "x: uint256, y: uint256 = ...",

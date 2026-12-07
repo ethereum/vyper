@@ -302,7 +302,7 @@ def _validate_exports_uses(module_ast: vy_ast.Module, module_t: ModuleT) -> None
     """
     Check that exported functions that use state have proper `uses:` declarations.
 
-    This is deferred from visit_ExportsDecl because uses_state() requires
+    This is deferred from visit_ExportsDecl because requires_uses() requires
     reachable_internal_functions which is populated during body analysis.
     """
     for decl in module_t.exports_decls:
@@ -313,7 +313,7 @@ def _validate_exports_uses(module_ast: vy_ast.Module, module_t: ModuleT) -> None
                 continue
 
             with tag_exceptions(export_node):
-                if func_t.uses_state():
+                if func_t.requires_uses():
                     module_info = check_module_uses(export_node)
 
                     # guaranteed by earlier checks in visit_ExportsDecl:
@@ -347,8 +347,13 @@ def _build_call_graph_edges(module_ast: vy_ast.Module):
                 if isinstance(call_t, ContractFunctionT) and (
                     call_t.is_internal or call_t.is_constructor
                 ):
-                    # Call graph is defined in terms of concrete functions (i.e. non-abstract)
-                    fn_t.called_functions.add(call_t.get_concrete_override())
+                    # Call graph is defined in terms of the resolved overrides
+                    # But the global initializes check runs later, so some functions might not be
+                    # overridden (will error later)
+                    if call_t.is_abstract and call_t.overridden_by is None:
+                        fn_t.called_functions.add(call_t)
+                    else:
+                        fn_t.called_functions.add(call_t.get_concrete_override())
 
 
 def _analyze_call_graph(module_ast: vy_ast.Module):
@@ -450,8 +455,15 @@ def _validate_overrides(func_t: ContractFunctionT, node: vy_ast.FunctionDef):
 
 def _validate_abstracts(module_ast: vy_ast.Module, globally_initialized: OrderedSet[ModuleT]):
     """
-    validate that every abstract function has been overridden
+    Validate that every abstract function has been overridden
+
+    But only for modules which are actually overridden
+    (allows importing an abstract module for its constants for example)
     """
+    module_t = module_ast._metadata["type"]
+    if module_t not in globally_initialized:
+        return
+
     for func in module_ast.get_children(vy_ast.FunctionDef):
         func_t = func._metadata["func_type"]
         if func_t.is_abstract:
@@ -478,17 +490,13 @@ def _validate_abstracts(module_ast: vy_ast.Module, globally_initialized: Ordered
                 )
 
             elif len(overrides) == 0:
-                hint = None
-                if len(raw_overrides) != 0:
-                    modules = ", ".join(f"`{t.ast_def.module_node.path}`" for t in raw_overrides)
-                    hint = "did you forget to `initializes:` one of the following modules?"
-                    hint += f" {modules}"
 
-                raise FunctionDeclarationException(
-                    "Abstract function was not overridden", func, hint=hint
-                )
+                # ensured by `_validate_abstract_initializations`
+                assert len(raw_overrides) == 0
 
-            # note: the override has already been validated in `_check_abstract_initializations`
+                raise FunctionDeclarationException("Abstract function was not overridden", func)
+
+            # note: the override has already been validated in `_validate_abstract_initializations`
             func_t.overridden_by = overrides[0]
 
 

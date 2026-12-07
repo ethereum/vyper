@@ -1,3 +1,3 @@
-NONREENTRANT_NOTE = (
-    "\n  note that use of the `@nonreentrant` decorator is also considered state access"
+NONREENTRANT_OR_ABSTRACT_NOTE = (
+    "\n  note that calling a nonreentrant or abstract method is also considered state access"
 )

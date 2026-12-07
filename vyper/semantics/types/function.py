@@ -166,6 +166,10 @@ class ContractFunctionT(VyperType):
         # list of modules used (accessed state) by this function
         self._used_modules: OrderedSet[ModuleInfo] = OrderedSet()
 
+        # whether this function (transitively) calls an abstract method.
+        # (counts as state access)
+        self.calls_abstract = False
+
         # events emitted by this function (populated during analysis)
         self._emitted_events: OrderedSet[EventT] = OrderedSet()
 
@@ -224,11 +228,13 @@ class ContractFunctionT(VyperType):
         else:
             return self
 
-    def uses_state(self):
+    def requires_uses(self):
+        "Whether calling this function requires at least uses-ing its module"
         return (
             self.nonreentrant
             or uses_state(self.get_variable_accesses())
             or any(f.nonreentrant for f in self.reachable_internal_functions)
+            or self.calls_abstract
         )
 
     def get_used_modules(self):

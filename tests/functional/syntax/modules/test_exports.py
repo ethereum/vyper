@@ -8,7 +8,7 @@ from vyper.exceptions import (
     StructureException,
 )
 
-from .helpers import NONREENTRANT_NOTE
+from .helpers import NONREENTRANT_OR_ABSTRACT_NOTE
 
 
 def test_exports_no_uses(make_input_bundle):
@@ -28,7 +28,7 @@ exports: lib1.get_counter
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
@@ -47,7 +47,7 @@ exports: lib1.counter
     with pytest.raises(ImmutableViolation) as e:
         compile_code(main, input_bundle=input_bundle)
 
-    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_NOTE
+    assert e.value._message == "Cannot access `lib1` state!" + NONREENTRANT_OR_ABSTRACT_NOTE
 
     expected_hint = "add `uses: lib1` or `initializes: lib1` as a "
     expected_hint += "top-level statement to your contract"
