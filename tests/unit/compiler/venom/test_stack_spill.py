@@ -384,10 +384,8 @@ def test_deep_dup_integration() -> None:
 def test_deep_dup_keeps_join_values_in_place() -> None:
     # `then` copies `target` from below 16 values: 13 that are live into
     # `join`, `dies` (last used in `then`), `lives` (live into `join`) and
-    # the other operand of the add. none of them is left in memory: the
-    # values live into `join` keep their place, and so does `dies`, which
-    # sits beneath `lives`. the copy spills and reloads the value on top
-    # instead.
+    # the other operand of the add. the values live into `join` keep their
+    # place: `dies` is spilled and stays in memory until its store.
     loads = "\n".join(f"        %v{i} = calldataload {i}" for i in range(1, 14))
     sums = "\n".join(f"        %s{i} = add %s{i - 1}, %v{i}" for i in range(2, 14))
     ctx = parse_venom(f"""
@@ -426,15 +424,9 @@ def test_deep_dup_keeps_join_values_in_place() -> None:
     assert opcodes.count("MSTORE") == 1
     assert opcodes.count("MLOAD") == 1
     store_idx = opcodes.index("MSTORE")
-    assert opcodes[store_idx - 1 : store_idx + 6] == [
-        "PUSH3",
-        "MSTORE",
-        "DUP16",
-        "PUSH3",
-        "MLOAD",
-        "SWAP1",
-        "ADD",
-    ]
+    assert opcodes[store_idx - 2 : store_idx + 2] == ["SWAP2", "PUSH3", "MSTORE", "DUP16"]
+    load_idx = opcodes.index("MLOAD")
+    assert opcodes[load_idx - 1 : load_idx + 3] == ["PUSH3", "MLOAD", "PUSH1", "SSTORE"]
     assert compiler.spiller.peak_spill_end == 0x10020
 
 

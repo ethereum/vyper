@@ -326,13 +326,11 @@ class VenomCompiler:
 
     def _values_to_keep_in_place(self, inst: IRInstruction, stack: StackModel) -> list[IROperand]:
         """
-        The bottom part of the stack that stays as it is when values are
-        spilled to bring an operand of `inst` within DUP16 reach.
+        The values that stay on the stack when values are spilled to bring
+        an operand of `inst` within DUP16 reach.
 
         A spilled value comes back on top of the stack at its next use, and
-        spilling a value from beneath others swaps the top of the stack into
-        its slot. Either way values change place, and not every consumer can
-        put them back with plain swaps.
+        not every consumer can put it back with plain swaps.
         """
         bb = inst.parent
 
@@ -350,17 +348,9 @@ class VenomCompiler:
 
         # a jmp into a join point restores the stack layout of the join, in
         # which a value that is live out of the block can be expected at any
-        # depth. these values stay, with everything beneath them: a spill
-        # swaps the top of the stack into the spilled slot, so spilling only
-        # above the topmost live-out value never moves one. when the join
-        # layout is deeper than SWAP16 reaches, the jmp would put a moved
-        # value back through memory.
+        # depth. these values stay.
         live_out = self.liveness.out_vars(bb)
-        num_kept = 0
-        for i, item in enumerate(stack._stack):
-            if item in live_out:
-                num_kept = i + 1
-        return stack._stack[:num_kept]
+        return [item for item in stack._stack if item in live_out]
 
     def _emit_input_operands(
         self,
