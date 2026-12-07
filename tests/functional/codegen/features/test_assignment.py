@@ -45,11 +45,6 @@ _CALL_MSG = "Right-hand side makes an external call, which may modify the target
 _HINT = "evaluate the right-hand side into a local variable first"
 
 
-def _check_overlap_error(e, msg):
-    assert e.value.message == msg
-    assert e.value.hint == _HINT
-
-
 @pytest.mark.parametrize(
     "source,msg",
     [
@@ -114,7 +109,8 @@ def poc():
 def test_augassign_oob(get_contract, source, msg):
     with pytest.raises(StructureException) as e:
         get_contract(source)
-    _check_overlap_error(e, msg)
+    assert e.value.message == msg
+    assert e.value.hint == _HINT
 
 
 def test_augassign_oob_abstract_override(get_contract, make_input_bundle):
@@ -143,7 +139,8 @@ def poc():
     """
     with pytest.raises(StructureException) as e:
         get_contract(code, input_bundle=make_input_bundle({"m.vy": m}))
-    _check_overlap_error(e, _WRITE_MSG)
+    assert e.value.message == _WRITE_MSG
+    assert e.value.hint == _HINT
 
 
 @pytest.mark.parametrize(
@@ -294,7 +291,8 @@ def test_augassign_rhs_references_lhs_transient2(get_contract, source):
 
     with pytest.raises(StructureException) as e:
         get_contract(source)
-    _check_overlap_error(e, _WRITE_MSG)
+    assert e.value.message == _WRITE_MSG
+    assert e.value.hint == _HINT
 
 
 @pytest.mark.parametrize(

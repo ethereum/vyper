@@ -1021,6 +1021,8 @@ def _abi_payload_size(ir_node):
     raise CompilerPanic("unreachable")  # pragma: nocover
 
 
+# TODO: replace with the overlap checks semantic analysis does
+# (`vyper/semantics/analysis/local.py`)
 def potential_overlap(left, right):
     """
     Return true if make_setter(left, right) could potentially trample
