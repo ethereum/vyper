@@ -601,7 +601,12 @@ class Expr:
 
         # Determine if we need signed or unsigned comparison
         # UINT256 uses unsigned comparisons; all other types use signed
-        use_unsigned = left_typ == UINT256_T and right_typ == UINT256_T
+        # use_unsigned = left_typ == UINT256_T and right_typ == UINT256_T
+
+        use_unsigned = False
+        if isinstance(left_typ, IntegerT):
+            use_unsigned = not left_typ.is_signed
+            assert left_typ.is_signed == right_typ.is_signed
 
         # Dispatch to appropriate comparison
         if isinstance(op, vy_ast.Lt):
