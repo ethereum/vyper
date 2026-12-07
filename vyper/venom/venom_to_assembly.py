@@ -350,7 +350,11 @@ class VenomCompiler:
 
         # a jmp into a join point restores the stack layout of the join, in
         # which a value that is live out of the block can be expected at any
-        # depth. these values stay, with everything beneath them.
+        # depth. these values stay, with everything beneath them: a spill
+        # swaps the top of the stack into the spilled slot, so spilling only
+        # above the topmost live-out value never moves one. when the join
+        # layout is deeper than SWAP16 reaches, the jmp would put a moved
+        # value back through memory.
         live_out = self.liveness.out_vars(bb)
         num_kept = 0
         for i, item in enumerate(stack._stack):

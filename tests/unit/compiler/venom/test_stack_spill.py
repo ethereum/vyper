@@ -384,10 +384,10 @@ def test_deep_dup_integration() -> None:
 def test_deep_dup_keeps_join_values_in_place() -> None:
     # `then` copies `target` from below 16 values: 13 that are live into
     # `join`, `dies` (last used in `then`), `lives` (live into `join`) and
-    # the other operand of the add. none of them can be left in memory:
-    # `lives` is expected in the stack layout of `join`, and spilling `dies`
-    # from beneath `lives` would move a value of that layout. the copy
-    # spills and reloads the value on top instead.
+    # the other operand of the add. none of them is left in memory: the
+    # values live into `join` keep their place, and so does `dies`, which
+    # sits beneath `lives`. the copy spills and reloads the value on top
+    # instead.
     loads = "\n".join(f"        %v{i} = calldataload {i}" for i in range(1, 14))
     sums = "\n".join(f"        %s{i} = add %s{i - 1}, %v{i}" for i in range(2, 14))
     ctx = parse_venom(f"""
