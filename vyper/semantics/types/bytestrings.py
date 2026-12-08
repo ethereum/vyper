@@ -1,12 +1,6 @@
 from vyper import ast as vy_ast
 from vyper.abi_types import ABI_Bytes, ABI_String, ABIType
-from vyper.exceptions import (
-    CodegenPanic,
-    InvalidType,
-    StructureException,
-    UnexpectedNodeType,
-    UnexpectedValue,
-)
+from vyper.exceptions import CodegenPanic, InvalidType, UnexpectedNodeType, UnexpectedValue
 from vyper.semantics.types.base import BottomT, VyperType
 from vyper.semantics.types.infinity import INF, WILDCARD, LengthUpperBound, length_to_json
 from vyper.semantics.types.utils import get_index_value
@@ -113,11 +107,7 @@ class _BytestringT(VyperType):
         return other if self.has_wildcard else self
 
     @classmethod
-    def from_annotation(cls, node: vy_ast.VyperNode) -> "_BytestringT":
-        if not isinstance(node, vy_ast.Subscript):
-            raise StructureException(
-                f"Cannot declare {cls._id} type without a maximum length, e.g. {cls._id}[5]", node
-            )
+    def from_annotation(cls, node: vy_ast.Subscript) -> "_BytestringT":
 
         if node.get("value.id") != cls._id:
             raise UnexpectedValue("Node id does not match type name")

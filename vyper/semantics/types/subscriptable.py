@@ -248,10 +248,6 @@ class SArrayT(_SequenceT):
 
     @classmethod
     def from_annotation(cls, node: vy_ast.Subscript) -> "SArrayT":
-        if not isinstance(node, vy_ast.Subscript):
-            raise StructureException(
-                "Arrays must be defined with base type and length, e.g. bool[5]", node
-            )
 
         value_type = type_from_annotation(node.value)
 
@@ -454,9 +450,6 @@ class DArrayT(_SequenceT):
     def from_annotation(cls, node: vy_ast.Subscript) -> "DArrayT":
         # common error message, different ast locations
         err_msg = "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]"
-
-        if not isinstance(node, vy_ast.Subscript):
-            raise StructureException(err_msg, node)
 
         if not isinstance(node.slice, vy_ast.Tuple) or len(node.slice.elements) != 2:
             raise StructureException(err_msg, node.slice)
