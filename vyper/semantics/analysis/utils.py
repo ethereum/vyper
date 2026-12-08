@@ -339,23 +339,19 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
             raise InvalidReference(f"'{name}'", node, hint=f"did you mean self.{name}?")
 
         try:
-            t = self.namespace[node.id]
-            # when this is a type, we want to lower it
-            if isinstance(t, TYPE_T):
-                return [t]
-            if isinstance(t, VyperType):
-                # TYPE_T is used to handle cases where a type can occur in call or
-                # attribute conditions, like Flag.foo or MyStruct({...})
-                return [TYPE_T(t)]
+            x = self.namespace[name]
 
-            if isinstance(t, type) and issubclass(t, VyperType):
-                # parameterized types (`Bytes`, `String`, `DynArray`, `HashMap`)
-                # are in the namespace as the class, not an instance, so they
-                # reach here instead of the TYPE_T branch above. they are type
-                # constructors, not values.
-                return [TypeConstructor(t)]
+            # x is a type, return a "type of a type"
+            if isinstance(x, VyperType):
+                return [TYPE_T(x)]
 
-            return [t.typ]
+            # x is the class of a type (`Bytes`, `String`, `DynArray`, `HashMap`),
+            # return a type constructor
+            if isinstance(x, type) and issubclass(x, VyperType):
+                return [TypeConstructor(x)]
+
+            # x is a value, return its assigned type
+            return [x.typ]
 
         except VyperException as exc:
             raise exc.with_annotation(node) from None

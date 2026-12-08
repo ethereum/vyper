@@ -565,7 +565,8 @@ def map_void(typ: Optional[VyperType]) -> VyperType:
 class TYPE_T(VyperType):
     def __init__(self, typedef):
         super().__init__()
-
+        # make sure we don't double wrap a type
+        assert not isinstance(typedef, TYPE_T)
         self.typedef = typedef
 
     @property
