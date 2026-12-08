@@ -122,4 +122,4 @@ def heuristic(not_escaped: bool, live_count: int, alloca_size: int, name: str) -
     if is_codesize:
         return (not_escaped, live_count, alloca_size, name)
     else:
-        return (not_escaped, alloca_size, name)
+        return (not_escaped, alloca_size)

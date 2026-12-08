@@ -1,6 +1,7 @@
 import pytest
 
 from tests.venom_utils import PrePostChecker, parse_from_basic_block
+from vyper.compiler.settings import OptimizationLevel, Settings, anchor_settings
 from vyper.exceptions import CompilerPanic
 from vyper.venom.analysis import IRAnalysesCache
 from vyper.venom.parser import parse_venom
@@ -90,6 +91,31 @@ def test_venom_allocation():
         sink %1
     """
     _check_pre_post(pre, post)
+
+
+def test_equal_size_allocations_ignore_variable_names() -> None:
+    pre = """
+    main:
+        {first} = alloca 32
+        {second} = alloca 32
+        mstore {first}, 11
+        mstore {second}, 22
+        %a = mload {first}
+        %b = mload {second}
+        sink %a, %b
+    """
+    post = """
+    main:
+        mstore 32, 11
+        mstore 0, 22
+        %a = mload 32
+        %b = mload 0
+        sink %a, %b
+    """
+
+    with anchor_settings(Settings(optimize=OptimizationLevel.O1)):
+        _check_pre_post(pre.format(first="%98", second="%100"), post)
+        _check_pre_post(pre.format(first="%100", second="%98"), post)
 
 
 def test_surviving_store_no_overlap():
