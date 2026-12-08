@@ -295,8 +295,9 @@ class VenomCompiler:
         target_op: IROperand,
         depth: int,
         dry_run: bool,
+        reach: int = -16,
     ) -> None:
-        while depth < -16:
+        while depth < reach:
             candidate_depth = self._select_spill_candidate(stack, stack_ops, depth)
             if candidate_depth is None:
                 return
@@ -322,6 +323,34 @@ class VenomCompiler:
                 continue
             return depth
         return None
+
+    def _values_to_keep_in_place(self, inst: IRInstruction, stack: StackModel) -> list[IROperand]:
+        """
+        The values that stay on the stack when values are spilled to bring
+        an operand of `inst` within DUP16 reach.
+
+        A spilled value comes back on top of the stack at its next use, and
+        not every consumer can put it back with plain swaps.
+        """
+        bb = inst.parent
+
+        # `_stack_reorder` places operand i of n at depth -(n - 1 - i) and
+        # SWAP16 reaches depth -16: an instruction gets all its operands
+        # swapped into place only if it has at most 17 of them on the stack.
+        # of the instructions that can have more, an `invoke` has all its
+        # operands but the target label there, and a `ret` its return values
+        # and the return pc. as long as the block has such an instruction
+        # ahead, the whole stack stays.
+        idx = bb.instructions.index(inst)
+        for later in bb.instructions[idx:]:
+            if len(list(later.get_non_label_operands())) > 17:
+                return stack._stack.copy()
+
+        # a jmp into a join point restores the stack layout of the join, in
+        # which a value that is live out of the block can be expected at any
+        # depth. these values stay.
+        live_out = self.liveness.out_vars(bb)
+        return [item for item in stack._stack if item in live_out]
 
     def _emit_input_operands(
         self,
@@ -362,6 +391,18 @@ class VenomCompiler:
                 continue
 
             if op in next_liveness:
+                depth = stack.get_depth(op)
+                if depth < -15:
+                    # out of DUP16 reach. spill values above `op` until their
+                    # next use: dup() would spill and reload them around this
+                    # one DUP, leaving `op` as deep for its next copy. values
+                    # that have to keep their place are not spilled; if that
+                    # leaves `op` out of reach, dup() spills and reloads what
+                    # is still above it.
+                    keep = self._values_to_keep_in_place(inst, stack)
+                    self._reduce_depth_via_spill(
+                        assembly, stack, spilled, ops + keep, op, depth, dry_run=False, reach=-15
+                    )
                 self.dup_op(assembly, stack, op)
 
             # guaranteed by store expansion
