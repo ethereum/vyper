@@ -141,7 +141,7 @@ def type_from_annotation(
     """
 
     # Cursed import cycle
-    from vyper.semantics.analysis.utils import get_possible_types_from_node
+    from vyper.semantics.analysis.utils import get_exact_type_from_node
 
     err_msg = f"'{node.node_source_code}' is not a type!"
 
@@ -151,12 +151,7 @@ def type_from_annotation(
     if not valid_shape:
         raise InvalidType(err_msg, node)
 
-    _typs = get_possible_types_from_node(node, allow_type_exprs=True)
-
-    if not len(_typs) == 1:
-        raise InvalidType(err_msg, node)
-
-    _typ = _typs[0]
+    _typ = get_exact_type_from_node(node, allow_type_exprs=True)
 
     if isinstance(_typ, TypeConstructor):
         _cls = _typ.constructor
