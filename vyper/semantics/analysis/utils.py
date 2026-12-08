@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, List
 from vyper import ast as vy_ast
 from vyper.exceptions import (
     CompilerPanic,
+    ExceptionList,
     InstantiationException,
     InvalidAttribute,
     InvalidLiteral,
@@ -382,17 +383,31 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
     def visit_Tuple(self, node):
         types_list = [self._exact_type(i, allow_type_exprs=True) for i in node.elements]
 
-        # Are all members types, or are they all values
-        is_type_exprs = isinstance(types_list[0], TYPE_T)
-        assert all(isinstance(t, TYPE_T) == is_type_exprs for t in types_list)
+        # validate the list contains no type constructors
+        err_list = ExceptionList()
+        for t, n in zip(types_list, node.elements):
+            if isinstance(t, TypeConstructor):
+                err_list.append(StructureException(t.constructor.missing_subscript_msg(), n))
+        err_list.raise_if_not_empty()
 
-        if is_type_exprs:
+        are_types = [isinstance(t, TYPE_T) for t in types_list]
+
+        # every element is a type
+        if all(are_types):
             # TODO: This doesn't reuse the types, but they are cached, so maybe it's fine ?
             return [TYPE_T(TupleT.from_annotation(node))]
 
             # Hoist the TYPE_T outside the tuple
             # TODO: This doesn't validate
             # return [TYPE_T(TupleT(tuple(t.typedef for t in types_list)))]
+
+        # some elements are types, and some are values
+        elif any(are_types):
+            raise StructureException(
+                "Invalid tuple: some of its elements are types, and some are values", node
+            )
+
+        # all elements are values
         else:
             return [TupleT(types_list)]
 
