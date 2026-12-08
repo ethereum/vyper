@@ -133,3 +133,250 @@ def foo():
     """
     with pytest.raises(expected_error):
         compile_code(code)
+
+
+STRUCT = """
+struct P:
+    a: uint256
+"""
+
+# type, number of getter arguments, value as vyper source, value. some list in
+# each of the literals could also be typed as a static array.
+LIST_CONSTANTS = [
+    ("DynArray[uint256, 2][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    ("DynArray[uint256, 5][2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    ("DynArray[uint256, 2][2][1]", 3, "[[[1, 2], [3, 4]]]", [[[1, 2], [3, 4]]]),
+    ("DynArray[String[3], 2][1]", 2, '[["abc", ""]]', [["abc", ""]]),
+    ("DynArray[DynArray[uint256, 2], 2]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+    # the value is an element of a list literal
+    ("DynArray[uint256, 2][2]", 2, "[[[1, 2], [3, 4]]][0]", [[1, 2], [3, 4]]),
+    # a struct constructor is not folded to a literal, so every use of these
+    # constants reads the list of the declaration. next to the getter, a use
+    # failed even for a list which is not nested (`assigning P[2] to
+    # DynArray[P, 2]`), where a list of literals worked.
+    ("DynArray[P, 2]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[P, 5]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[P, 2][1]", 2, "[[P(a=1), P(a=2)]]", [[(1,), (2,)]]),
+]
+
+# constants of an unbounded type. they are left out where the constant is
+# stored or ABI-encoded into a buffer, which both need a bound.
+UNBOUNDED_LIST_CONSTANTS = [
+    ("DynArray[P, INF]", 1, "[P(a=1), P(a=2)]", [(1,), (2,)]),
+    ("DynArray[DynArray[uint256, 2], INF]", 2, "[[1, 2], [3, 4]]", [[1, 2], [3, 4]]),
+]
+
+
+def check_getter(tx_failed, getter, n_args, value, *index):
+    if len(index) == n_args:
+        assert getter(*index) == value
+        return
+
+    for i, item in enumerate(value):
+        check_getter(tx_failed, getter, n_args, item, *index, i)
+
+    # the index is checked against the actual length, not against the bound
+    padding = [0] * (n_args - len(index) - 1)
+    with tx_failed():
+        getter(*index, len(value), *padding)
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_getter(
+    get_contract, tx_failed, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
+    # the getter returns every element and checks the index against the
+    # length, in a contract which also uses the constant
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo() -> {typ}:
+    return C
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    check_getter(tx_failed, c.C, n_args, value)
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_return(
+    get_contract, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
+    code = f"""
+{STRUCT}
+
+struct S:
+    a: uint256
+    b: {typ}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo() -> {typ}:
+    return C
+
+@external
+def foo_tuple() -> (uint256, {typ}):
+    return 7, C
+
+@external
+def foo_struct() -> S:
+    return S(a=7, b=C)
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    assert c.foo_tuple() == (7, value)
+    assert c.foo_struct() == (7, value)
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS + UNBOUNDED_LIST_CONSTANTS)
+def test_public_list_constant_log(
+    get_contract, get_logs, experimental_codegen, typ, n_args, source, value
+):
+    if "INF" in typ and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
+    code = f"""
+{STRUCT}
+
+event E:
+    a: uint256
+    b: {typ}
+
+C: public(constant({typ})) = {source}
+
+@external
+def foo():
+    log E(a=7, b=C)
+    """
+    c = get_contract(code)
+
+    c.foo()
+    (event,) = get_logs(c, "E")
+    assert event.args.a == 7
+    assert event.args.b == value
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_abi_encode(get_contract, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+@external
+def encode_arg(x: {typ}) -> Bytes[1024]:
+    return abi_encode(x)
+
+@external
+def encode() -> Bytes[1024]:
+    return abi_encode(C)
+
+@external
+def encoded_length() -> uint256:
+    return len(abi_encode(C))
+
+@external
+def same_hash(x: {typ}) -> bool:
+    return keccak256(abi_encode(x)) == keccak256(abi_encode(C))
+    """
+    c = get_contract(code)
+
+    expected = c.encode_arg(value)
+    assert c.encode() == expected
+    assert c.encoded_length() == len(expected)
+    assert c.same_hash(value) is True
+
+
+@pytest.mark.parametrize("typ,n_args,source,value", LIST_CONSTANTS)
+def test_public_list_constant_variable(get_contract, typ, n_args, source, value):
+    code = f"""
+{STRUCT}
+
+C: public(constant({typ})) = {source}
+
+x: {typ}
+
+@external
+def foo() -> {typ}:
+    x: {typ} = C
+    return x
+
+@external
+def bar() -> {typ}:
+    self.x = C
+    return self.x
+    """
+    c = get_contract(code)
+
+    assert c.foo() == value
+    stored = c.bar()
+    assert stored == value
+
+
+@pytest.mark.parametrize("exports", ("lib1.C", "lib1.__interface__"))
+def test_public_list_constant_exported(get_contract, make_input_bundle, tx_failed, exports):
+    lib1 = """
+C: public(constant(DynArray[uint256, 2][2])) = [[1, 2], [3, 4]]
+    """
+    main = f"""
+import lib1
+
+exports: {exports}
+
+@external
+def foo() -> DynArray[uint256, 2][2]:
+    return lib1.C
+
+@external
+def bar(x: DynArray[uint256, 2][2]) -> bool:
+    return keccak256(abi_encode(x)) == keccak256(abi_encode(lib1.C))
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1})
+    c = get_contract(main, input_bundle=input_bundle)
+
+    value = [[1, 2], [3, 4]]
+    assert c.foo() == value
+    assert c.bar(value) is True
+    check_getter(tx_failed, c.C, 2, value)
+
+
+def test_public_list_constant_in_public_constant(get_contract, tx_failed):
+    # `A` is an element of `D`, which declares a wider bound for the inner
+    # lists. neither getter may change the type of the list of `A` for the
+    # other one, or the contract does not compile (e.g. `assigning
+    # DynArray[uint256, 5] to DynArray[uint256, 2]`)
+    code = """
+A: public(constant(DynArray[uint256, 2][2])) = [[1, 2], [3, 4]]
+D: public(constant(DynArray[uint256, 5][2][1])) = [A]
+    """
+    c = get_contract(code)
+
+    check_getter(tx_failed, c.A, 2, [[1, 2], [3, 4]])
+    check_getter(tx_failed, c.D, 3, [[[1, 2], [3, 4]]])
+
+
+def test_public_constant_member_of_tuple_in_list(get_contract, tx_failed):
+    # the value of each constant is a member of a tuple which is read from a
+    # list literal. the number in the tuple does not have a single type as a
+    # literal, it has the type which the declaration of `X` gave it.
+    code = """
+X: constant((uint256, DynArray[uint256, 2])) = (1, [7, 8])
+A: public(constant(uint256)) = [X][0][0]
+C: public(constant(DynArray[uint256, 2])) = [X][0][1]
+    """
+    c = get_contract(code)
+
+    assert c.A() == 1
+    check_getter(tx_failed, c.C, 1, [7, 8])

@@ -1064,9 +1064,12 @@ class Expr:
         """
         node = self.node
         assert isinstance(node, vy_ast.Subscript)
-        base_typ = node.value._metadata["type"]
 
         base_vv = Expr(node.value, self.ctx, as_ptr=self.as_ptr).lower()
+        # the value can have narrower bounds than the node's type (e.g. a
+        # `DynArray[uint256, 5][2]` constant whose value is a
+        # `DynArray[uint256, 2][2]`); the data is laid out as the value's type
+        base_typ = base_vv.typ
         reference = base_vv.reference
         overlap = (
             reference is not None
@@ -1087,6 +1090,7 @@ class Expr:
         base_vv = self._resolve_after(base_vv, node.slice, node.value)
         base = base_vv.operand
 
+        assert isinstance(base_typ, (SArrayT, DArrayT))
         elem_typ = base_typ.value_type
         index_typ = node.slice._metadata["type"]
 
