@@ -3,6 +3,7 @@ from vyper.compiler.input_bundle import BUILTIN
 from vyper.compiler.settings import get_global_settings
 from vyper.exceptions import (
     ArrayIndexException,
+    CompilerPanic,
     FeatureException,
     InstantiationException,
     InvalidReference,
@@ -181,6 +182,8 @@ def type_from_annotation(
                 "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]",
                 node,
             )
+
+        raise CompilerPanic("unreachable")  # pragma: nocover
 
     # cursed dependency cycle
     from vyper.semantics.types.module import ModuleT
