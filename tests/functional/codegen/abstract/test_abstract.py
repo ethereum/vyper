@@ -688,6 +688,109 @@ def test_multiple_calls() -> uint256:
     assert c.test_multiple_calls() == 3
 
 
+@pytest.mark.parametrize("selected, expected", [("bar_override", 100), ("baz_override", 200)])
+def test_select_override_by_initializing(get_contract, make_input_bundle, selected, expected):
+    # two override modules are imported; the initialized one is selected
+    contract = f"""
+import foo
+import bar_override
+import baz_override
+
+uses: foo
+initializes: {selected}
+
+@external
+def call_it() -> uint256:
+    return foo.some_method()
+    """
+
+    foo = """
+@abstract
+def some_method() -> uint256: ...
+    """
+
+    bar_override = """
+import foo
+initializes: foo
+
+@override(foo)
+def some_method() -> uint256:
+    return 100
+    """
+
+    baz_override = """
+import foo
+initializes: foo
+
+@override(foo)
+def some_method() -> uint256:
+    return 200
+    """
+
+    input_bundle = make_input_bundle(
+        {"foo.vy": foo, "bar_override.vy": bar_override, "baz_override.vy": baz_override}
+    )
+
+    c = get_contract(contract, input_bundle=input_bundle)
+
+    assert c.call_it() == expected
+
+
+def test_indirect_abstract_call_through_initialized_module(get_contract, make_input_bundle):
+    # root -initializes-> lib_impl -overrides-> abstract_m
+    # root -initializes-> lib_ext -calls abstract-> abstract_m
+    # calling an abstract method is a state access, so root must own `lib_ext`
+    abstract_m = """
+counter: uint256
+
+@abstract
+def bump(): ...
+    """
+
+    lib_impl = """
+import abstract_m
+
+initializes: abstract_m
+
+@override(abstract_m)
+def bump():
+    abstract_m.counter += 1
+    """
+
+    lib_ext = """
+import abstract_m
+
+uses: abstract_m
+
+def foo():
+    abstract_m.bump()
+    """
+
+    contract = """
+import abstract_m
+import lib_impl
+import lib_ext
+
+uses: abstract_m
+initializes: lib_impl
+initializes: lib_ext[abstract_m := abstract_m]
+
+@external
+def foo() -> uint256:
+    lib_ext.foo()
+    lib_ext.foo()
+    return abstract_m.counter
+    """
+
+    input_bundle = make_input_bundle(
+        {"abstract_m.vy": abstract_m, "lib_impl.vy": lib_impl, "lib_ext.vy": lib_ext}
+    )
+
+    c = get_contract(contract, input_bundle=input_bundle)
+
+    assert c.foo() == 2
+
+
 OVERRIDE_DEFAULT_PARAM_CALLS = [
     (
         "x: uint256, y: uint256 = ...",

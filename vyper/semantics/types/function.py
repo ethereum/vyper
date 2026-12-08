@@ -140,7 +140,9 @@ class ContractFunctionT(VyperType):
 
         self.override_nodes: list[vy_ast.Name] = override_nodes or []
 
-        self._overridden_by: ContractFunctionT | None = None
+        self.overridden_by: ContractFunctionT | None = None
+
+        self.raw_overridden_by: list[ContractFunctionT] = []
 
         self._analysed = False
 
@@ -163,6 +165,10 @@ class ContractFunctionT(VyperType):
 
         # list of modules used (accessed state) by this function
         self._used_modules: OrderedSet[ModuleInfo] = OrderedSet()
+
+        # whether this function (transitively) calls an abstract method.
+        # (counts as state access)
+        self.calls_abstract = False
 
         # events emitted by this function (populated during analysis)
         self._emitted_events: OrderedSet[EventT] = OrderedSet()
@@ -222,11 +228,13 @@ class ContractFunctionT(VyperType):
         else:
             return self
 
-    def uses_state(self):
+    def requires_uses(self):
+        "Whether calling this function requires at least uses-ing its module"
         return (
             self.nonreentrant
             or uses_state(self.get_variable_accesses())
             or any(f.nonreentrant for f in self.reachable_internal_functions)
+            or self.calls_abstract
         )
 
     def get_used_modules(self):
@@ -603,16 +611,6 @@ class ContractFunctionT(VyperType):
             raise CompilerPanic(f"Not nonreentrant {self}", self.ast_def)
 
         self.reentrancy_key_position = position
-
-    def set_overridden_by(self, func_t: ContractFunctionT) -> None:
-        assert self._overridden_by is None
-        self._overridden_by = func_t
-
-    @property
-    def overridden_by(self) -> ContractFunctionT:
-        if self._overridden_by is None:
-            raise FunctionDeclarationException("Abstract function was not overridden", self.ast_def)
-        return self._overridden_by
 
     @classmethod
     def getter_from_VariableDecl(cls, node: vy_ast.VariableDecl) -> "ContractFunctionT":
