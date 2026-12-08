@@ -702,7 +702,8 @@ class Stmt:
         with self.ctx.range_scope():
             array_vv = Expr(node.iter, self.ctx).lower()
         array = array_vv.operand
-        array_typ = node.iter._metadata["type"]
+        # the value's type, whose bounds can be narrower than the node's type
+        array_typ = array_vv.typ
         location = array_vv.location
         assert location is not None
 

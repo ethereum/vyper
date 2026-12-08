@@ -175,8 +175,9 @@ def abi_encode_value_to_buf(
     bufsz: int | None,
 ) -> IROperand:
     """
-    Encode the single value `arg_val` to ABI format at dst as a value of
-    `encode_type`, its own type.
+    Encode the single value `arg_val` to ABI format at dst. `encode_type` is
+    the type of the argument; `arg_val` can have narrower bounds than it,
+    which does not change the encoding.
 
     `bufsz` is the number of bytes available at dst (the allocation size
     minus any prefix before dst), or None for a runtime-sized buffer.
@@ -189,7 +190,7 @@ def abi_encode_value_to_buf(
 
     src = ctx.unwrap(arg_val)
     assert isinstance(src, IRVariable)
-    return _abi_encode_to_buf(ctx, dst, src, encode_type)
+    return _abi_encode_to_buf(ctx, dst, src, arg_val.typ)
 
 
 def abi_encode_values_to_buf(
