@@ -316,6 +316,13 @@ def _get_module_chain(node: vy_ast.ExprNode) -> list[ModuleInfo]:
     return ret
 
 
+def _get_module_ownership(module_info: ModuleInfo, node: vy_ast.VyperNode) -> ModuleOwnership:
+    # ownership of nested modules (e.g. `initializes: lib1.lib2`) is
+    # recorded per module, see `ModuleAnalyzer._set_ownership()`
+    nested = node.module_node._metadata.get("nested_module_ownership", {})
+    return nested.get(module_info.decl_node, module_info).ownership
+
+
 def check_module_uses(node: vy_ast.ExprNode) -> Optional[ModuleInfo]:
     """
     validate module usage, and that if we use lib1.lib2.<state>, that
@@ -330,7 +337,7 @@ def check_module_uses(node: vy_ast.ExprNode) -> Optional[ModuleInfo]:
         return None
 
     for module_info in module_infos:
-        if module_info.ownership < ModuleOwnership.USES:
+        if _get_module_ownership(module_info, node) < ModuleOwnership.USES:
             msg = f"Cannot access `{module_info.alias}` state!\n  note that"
             # CMC 2024-04-12 add UX note about nonreentrant. might be nice
             # in the future to be more specific about exactly which state is
@@ -442,7 +449,7 @@ def check_module_uses_for_abstract(
         raise CallViolation(msg, node)
 
     for module_info in module_infos:
-        if module_info.ownership < ModuleOwnership.USES:
+        if _get_module_ownership(module_info, node) < ModuleOwnership.USES:
             msg = f"Cannot access abstract methods of `{module_info.alias}`"
 
             hint = f"add `uses: {module_info.alias}` "

@@ -1980,3 +1980,157 @@ def foo() -> uint256:
     data = CompilerData(main, input_bundle=input_bundle)
     foo_t = data.function_signatures["foo"]
     assert len(foo_t._variable_reads) == 0
+
+
+_NESTED_INITIALIZES_SOURCES = {
+    "lib0.vy": "owner: address",
+    "lib1.vy": """
+import lib0
+
+uses: lib0
+
+@deploy
+def __init__():
+    lib0.owner = msg.sender
+
+@external
+def claim():
+    lib0.owner = msg.sender
+    """,
+    "lib2.vy": """
+import lib1
+
+counter: uint256
+    """,
+    # initializes the nested module `lib2.lib1`
+    "lib3.vy": """
+import lib0
+import lib2
+
+initializes: lib0
+initializes: lib2
+initializes: lib2.lib1[lib0 := lib0]
+
+@deploy
+def __init__():
+    lib2.lib1.__init__()
+    """,
+}
+
+
+@pytest.mark.parametrize("import_lib3", [True, False])
+def test_initializes_nested_module_unrelated_import(make_input_bundle, import_lib3):
+    # `lib3` initializing `lib2.lib1` must not affect `main`
+    maybe_import = "import lib3" if import_lib3 else ""
+    main = f"""
+import lib0
+import lib2
+{maybe_import}
+
+initializes: lib0
+initializes: lib2
+initializes: lib2.lib1[lib0 := lib0]
+exports: lib2.lib1.claim
+
+@deploy
+def __init__():
+    lib2.lib1.__init__()
+    """
+    input_bundle = make_input_bundle(_NESTED_INITIALIZES_SOURCES)
+
+    assert compile_code(main, input_bundle=input_bundle) is not None
+
+
+@pytest.mark.parametrize("import_lib3", [True, False])
+def test_missing_initializes_nested_module_unrelated_import(make_input_bundle, import_lib3):
+    # `lib3` initializing `lib2.lib1` must not let `main` access `lib2.lib1`
+    maybe_import = "import lib3" if import_lib3 else ""
+    main = f"""
+import lib0
+import lib2
+{maybe_import}
+
+initializes: lib0
+initializes: lib2
+exports: lib2.lib1.claim
+    """
+    input_bundle = make_input_bundle(_NESTED_INITIALIZES_SOURCES)
+
+    with pytest.raises(ImmutableViolation) as e:
+        compile_code(main, input_bundle=input_bundle)
+    assert e.value._message.startswith("Cannot access `lib1` state!")
+
+
+def test_uses_nested_module_unrelated_import(make_input_bundle):
+    # `lib3` declaring `uses: lib2.lib1` must not let `main` access
+    # `lib2.lib1`
+    lib1 = """
+counter: uint256
+    """
+    lib2 = """
+import lib1
+
+n: uint256
+    """
+    lib3 = """
+import lib1
+import lib2
+
+uses: lib1
+uses: lib2.lib1
+
+@internal
+def foo():
+    lib1.counter += 1
+    """
+    main = """
+import lib2
+import lib3
+
+uses: lib2
+
+@internal
+def foo():
+    lib2.n += 1
+    lib2.lib1.counter += 1
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1, "lib2.vy": lib2, "lib3.vy": lib3})
+
+    with pytest.raises(ImmutableViolation) as e:
+        compile_code(main, input_bundle=input_bundle)
+    assert e.value._message.startswith("Cannot access `lib1` state!")
+
+
+def test_initializes_nested_module_twice(make_input_bundle):
+    # `main` and `lib3` both initialize `lib2.lib1`
+    lib1 = """
+counter: uint256
+    """
+    lib2 = """
+import lib1
+
+n: uint256
+    """
+    lib3 = """
+import lib2
+
+initializes: lib2
+initializes: lib2.lib1
+    """
+    main = """
+import lib2
+import lib3
+
+uses: lib2
+initializes: lib3
+initializes: lib2.lib1
+
+@internal
+def foo():
+    lib2.n += 1
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1, "lib2.vy": lib2, "lib3.vy": lib3})
+
+    with pytest.raises(InitializerException) as e:
+        compile_code(main, input_bundle=input_bundle)
+    assert e.value.message == "`lib1` initialized twice!"
