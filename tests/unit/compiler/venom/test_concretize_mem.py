@@ -93,7 +93,10 @@ def test_venom_allocation():
     _check_pre_post(pre, post)
 
 
-def test_equal_size_allocations_ignore_variable_names() -> None:
+@pytest.mark.parametrize(
+    "level", [OptimizationLevel.O1, OptimizationLevel.GAS, OptimizationLevel.CODESIZE]
+)
+def test_equal_size_allocations_ignore_variable_names(level: OptimizationLevel) -> None:
     pre = """
     main:
         {first} = alloca 32
@@ -113,7 +116,7 @@ def test_equal_size_allocations_ignore_variable_names() -> None:
         sink %a, %b
     """
 
-    with anchor_settings(Settings(optimize=OptimizationLevel.O1)):
+    with anchor_settings(Settings(optimize=level)):
         _check_pre_post(pre.format(first="%98", second="%100"), post)
         _check_pre_post(pre.format(first="%100", second="%98"), post)
 
