@@ -2134,3 +2134,76 @@ def foo():
     with pytest.raises(InitializerException) as e:
         compile_code(main, input_bundle=input_bundle)
     assert e.value.message == "`lib1` initialized twice!"
+
+
+_QUALIFIED_NESTED_INITIALIZES_SOURCES = {
+    "lib1.vy": """
+counter: uint256
+
+@external
+def foo():
+    self.counter += 1
+    """,
+    "lib2.vy": """
+import lib1
+
+n: uint256
+    """,
+    # initializes the nested module `lib2.lib1`
+    "lib3.vy": """
+import lib2
+
+initializes: lib2
+initializes: lib2.lib1
+    """,
+}
+
+
+def test_initializes_nested_module_qualified_read(make_input_bundle):
+    # `lib3` initializes `lib2.lib1`, so `main` can read it through `lib3`
+    main = """
+import lib3
+
+initializes: lib3
+
+@external
+def bar() -> uint256:
+    return lib3.lib2.lib1.counter
+    """
+    input_bundle = make_input_bundle(_QUALIFIED_NESTED_INITIALIZES_SOURCES)
+
+    assert compile_code(main, input_bundle=input_bundle) is not None
+
+
+def test_initializes_nested_module_qualified_export(make_input_bundle):
+    # `lib3` initializes `lib2.lib1`, so `main` can export it through `lib3`
+    main = """
+import lib3
+
+initializes: lib3
+exports: lib3.lib2.lib1.foo
+    """
+    input_bundle = make_input_bundle(_QUALIFIED_NESTED_INITIALIZES_SOURCES)
+
+    assert compile_code(main, input_bundle=input_bundle) is not None
+
+
+def test_initializes_nested_module_qualified_unrelated_import(make_input_bundle):
+    # `lib3` initializing `lib2.lib1` must not let `main` access `lib2.lib1`
+    # through its own import of `lib2`
+    main = """
+import lib2
+import lib3
+
+uses: lib2
+initializes: lib3
+
+@external
+def bar() -> uint256:
+    return lib2.n + lib2.lib1.counter
+    """
+    input_bundle = make_input_bundle(_QUALIFIED_NESTED_INITIALIZES_SOURCES)
+
+    with pytest.raises(ImmutableViolation) as e:
+        compile_code(main, input_bundle=input_bundle)
+    assert e.value._message.startswith("Cannot access `lib1` state!")
