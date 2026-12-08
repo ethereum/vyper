@@ -71,8 +71,9 @@ def type_from_abi(abi_type: dict) -> VyperType:
         except UnknownType:
             raise UnknownType(f"ABI contains unknown type: {type_string}") from None
         try:
-            sarray_t = namespace["$SArrayT"]
-            return sarray_t(value_type, length)
+            from vyper.semantics.types.subscriptable import SArrayT
+
+            return SArrayT(value_type, length)
         except InvalidType:
             raise UnknownType(f"ABI contains unknown type: {type_string}") from None
 
