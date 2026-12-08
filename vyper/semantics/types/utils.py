@@ -3,7 +3,6 @@ from vyper.compiler.input_bundle import BUILTIN
 from vyper.compiler.settings import get_global_settings
 from vyper.exceptions import (
     ArrayIndexException,
-    CompilerPanic,
     FeatureException,
     InstantiationException,
     InvalidReference,
@@ -156,35 +155,8 @@ def type_from_annotation(
     _typ = get_exact_type_from_node(node, allow_type_exprs=True)
 
     if isinstance(_typ, TypeConstructor):
-        _cls = _typ.constructor
-
-        # cursed dependency cycle
-        from vyper.semantics.types.bytestrings import _BytestringT
-        from vyper.semantics.types.subscriptable import DArrayT, HashMapT
-
-        # TODO: This code being here probably makes the code over there dead, investigate and remove
-
-        if issubclass(_cls, _BytestringT):
-            raise StructureException(
-                f"Cannot declare {_cls._id} type without a maximum length, e.g. {_cls._id}[5]", node
-            )
-
-        if issubclass(_cls, HashMapT):
-            raise StructureException(
-                (
-                    "HashMap must be defined with a key type and a value type, "
-                    "e.g. my_hashmap: HashMap[k, v]"
-                ),
-                node,
-            )
-
-        if issubclass(_cls, DArrayT):
-            raise StructureException(
-                "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]",
-                node,
-            )
-
-        raise CompilerPanic("unreachable")  # pragma: nocover
+        assert hasattr(_typ.constructor, "missing_subscript_msg")
+        raise StructureException(_typ.constructor.missing_subscript_msg(), node)
 
     # cursed dependency cycle
     from vyper.semantics.types.module import ModuleT

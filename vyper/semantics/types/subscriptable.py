@@ -88,19 +88,20 @@ class HashMapT(_SubscriptableT):
         return self.value_type
 
     @classmethod
+    def missing_subscript_msg(cls) -> str:
+        return (
+            "HashMap must be defined with a key type and a value type, "
+            "e.g. my_hashmap: HashMap[k, v]"
+        )
+
+    @classmethod
     def from_annotation(cls, node: vy_ast.Subscript) -> "HashMapT":
         if (
             not isinstance(node, vy_ast.Subscript)
             or not isinstance(node.slice, vy_ast.Tuple)
             or len(node.slice.elements) != 2
         ):
-            raise StructureException(
-                (
-                    "HashMap must be defined with a key type and a value type, "
-                    "e.g. my_hashmap: HashMap[k, v]"
-                ),
-                node,
-            )
+            raise StructureException(cls.missing_subscript_msg(), node)
 
         k_ast, v_ast = node.slice.elements
         key_type = type_from_annotation(k_ast)
@@ -447,12 +448,14 @@ class DArrayT(_SequenceT):
         return self._compare_length(other) and self.value_type.compare_type(other.value_type)
 
     @classmethod
+    def missing_subscript_msg(cls) -> str:
+        return "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]"
+
+    @classmethod
     def from_annotation(cls, node: vy_ast.Subscript) -> "DArrayT":
-        # common error message, different ast locations
-        err_msg = "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]"
 
         if not isinstance(node.slice, vy_ast.Tuple) or len(node.slice.elements) != 2:
-            raise StructureException(err_msg, node.slice)
+            raise StructureException(cls.missing_subscript_msg(), node.slice)
 
         length = get_index_value(node.slice.elements[1])
 

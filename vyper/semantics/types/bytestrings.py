@@ -107,6 +107,10 @@ class _BytestringT(VyperType):
         return other if self.has_wildcard else self
 
     @classmethod
+    def missing_subscript_msg(cls) -> str:
+        return f"Cannot declare {cls._id} type without a maximum length, e.g. {cls._id}[5]"
+
+    @classmethod
     def from_annotation(cls, node: vy_ast.Subscript) -> "_BytestringT":
 
         if node.get("value.id") != cls._id:
