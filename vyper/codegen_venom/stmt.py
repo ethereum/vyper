@@ -839,7 +839,7 @@ class Stmt:
                 cell_src = self.ctx.dynamic_memory_value(payload, elem_typ, annotation=varname)
             elif is_slot_addressed:
                 # Word-addressed (STORAGE, TRANSIENT)
-                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_size, location)
+                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_typ, location)
             elif location is not DataLocation.MEMORY:
                 # Byte-addressed non-memory (IMMUTABLES, CODE, CALLDATA):
                 # location-aware copy via load_word dispatch
