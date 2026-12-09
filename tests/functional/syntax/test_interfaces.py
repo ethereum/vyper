@@ -604,7 +604,7 @@ def baz():
     with pytest.raises(ArgumentException) as e:
         compiler.compile_code(code, input_bundle=input_bundle)
 
-    assert e.value.message == "Cannot use 'self' as a variable name in a function input"
+    assert e.value.message == "Cannot use 'self' as a parameter name"
 
 
 def test_interface_body_check(make_input_bundle):

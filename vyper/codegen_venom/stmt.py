@@ -689,7 +689,8 @@ class Stmt:
         with self.ctx.range_scope():
             array_vv = Expr(node.iter, self.ctx).lower()
         array = array_vv.operand
-        array_typ = node.iter._metadata["type"]
+        # the value's type, whose bounds can be narrower than the node's type
+        array_typ = array_vv.typ
         location = array_vv.location
         assert location is not None
 
@@ -825,7 +826,7 @@ class Stmt:
                 cell_src = self.ctx.dynamic_memory_value(payload, elem_typ, annotation=varname)
             elif is_slot_addressed:
                 # Word-addressed (STORAGE, TRANSIENT)
-                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_size, location)
+                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_typ, location)
             elif location is not DataLocation.MEMORY:
                 # Byte-addressed non-memory (IMMUTABLES, CODE, CALLDATA):
                 # location-aware copy via load_word dispatch
