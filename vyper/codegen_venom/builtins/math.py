@@ -147,6 +147,12 @@ def lower_shift(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     val = Expr(node.args[0], ctx).lower_value()
     bits = Expr(node.args[1], ctx).lower_value()
     val_typ = node.args[0]._metadata["type"]
+    bits_typ = node.args[1]._metadata["type"]
+
+    # An unsigned shift amount is never negative, even when its top bit is
+    # set; shl by >= 256 gives 0.
+    if not bits_typ.is_signed:
+        return b.shl(bits, val)
 
     # Generalized right shift: sar for signed, shr for unsigned
     is_signed = val_typ.is_signed
