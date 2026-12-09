@@ -1,9 +1,6 @@
 from vyper import ast as vy_ast
-from vyper.compiler.input_bundle import BUILTIN
-from vyper.compiler.settings import get_global_settings
 from vyper.exceptions import (
     ArrayIndexException,
-    FeatureException,
     InstantiationException,
     InvalidReference,
     InvalidType,
@@ -14,7 +11,7 @@ from vyper.exceptions import (
 )
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.namespace import get_namespace
-from vyper.semantics.types.base import TYPE_T, BottomT, TypeConstructor, VyperType
+from vyper.semantics.types.base import TYPE_T, TypeConstructor, VyperType
 from vyper.semantics.types.infinity import (
     INF,
     WILDCARD,
@@ -171,19 +168,6 @@ def type_from_annotation(
     if location in typ._invalid_locations:
         location_str = "" if location is DataLocation.UNSET else f"in {location.name.lower()}"
         raise InstantiationException(f"{typ} is not instantiable {location_str}", node)
-
-    # TODO: cursed import cycle!
-    from vyper.semantics.types.primitives import DecimalT
-
-    # Gate uses of decimal outside of built-ins behind a flag
-    if isinstance(typ, DecimalT) and node.module_node.source_id != BUILTIN:
-        # is there a better place to put this check?
-        settings = get_global_settings()
-        if settings and not settings.get_enable_decimals():
-            raise FeatureException("decimals are not allowed unless `--enable-decimals` is set")
-
-    if isinstance(typ, BottomT):
-        raise InvalidType("`Never` is not allowed in user programs.", node)
 
     return typ
 

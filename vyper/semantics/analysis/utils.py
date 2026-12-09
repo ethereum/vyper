@@ -7,6 +7,7 @@ from vyper import ast as vy_ast
 from vyper.exceptions import (
     CompilerPanic,
     ExceptionList,
+    FeatureException,
     InstantiationException,
     InvalidAttribute,
     InvalidLiteral,
@@ -32,7 +33,9 @@ from vyper.semantics.types.bytestrings import BytesT, StringT
 if TYPE_CHECKING:
     from vyper.semantics.types.module import ModuleT
 
-from vyper.semantics.types.primitives import AddressT, BoolT, BytesM_T, IntegerT
+from vyper.compiler.input_bundle import BUILTIN
+from vyper.compiler.settings import get_global_settings
+from vyper.semantics.types.primitives import AddressT, BoolT, BytesM_T, DecimalT, IntegerT
 from vyper.semantics.types.subscriptable import DArrayT, SArrayT, TupleT
 from vyper.utils import OrderedSet, int_to_fourbytes, is_checksum_encoded
 from vyper.warnings import Deprecation, vyper_warn
@@ -344,6 +347,19 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
 
             # x is a type, return a "type of a type"
             if isinstance(x, VyperType):
+
+                # Gate uses of decimal outside of built-ins behind a flag
+                if isinstance(x, DecimalT) and node.module_node.source_id != BUILTIN:
+                    # is there a better place to put this check?
+                    settings = get_global_settings()
+                    if settings and not settings.get_enable_decimals():
+                        raise FeatureException(
+                            "decimals are not allowed unless `--enable-decimals` is set"
+                        )
+
+                if isinstance(x, BottomT):
+                    raise InvalidType("`Never` is not allowed in user programs.", node)
+
                 return [TYPE_T(x)]
 
             # x is the class of a type (`Bytes`, `String`, `DynArray`, `HashMap`),
