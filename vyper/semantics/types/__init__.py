@@ -51,9 +51,7 @@ def _get_sequence_types():
 
     # (static) arrays and tuples are special types which don't show up
     # in the type annotation itself.
-    # since we don't have special handling of annotations in the parser,
-    # break a dependency cycle by injecting these into the namespace with
-    # mangled names (that no user can create).
+    # TODO: This is dead code
     ret["$SArrayT"] = SArrayT
     ret["$TupleT"] = TupleT
 
