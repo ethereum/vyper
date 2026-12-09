@@ -193,16 +193,29 @@ def test_invalid_reference_exception(bad_code):
         compiler.compile_code(bad_code)
 
 
-def test_parameterized_type_message():
-    # the guard reuses the wording concrete type names already get, so a
-    # regression that routed one of these through a different path would
-    # still raise InvalidReference but with different text
-    code = """
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        (
+            """
 @external
 def foo():
     x: uint256 = DynArray[uint256, 3]
-    """
+    """,
+            "not a variable or literal: 'DynArray[uint256, 3]'",
+        ),
+        (
+            """
+@external
+def foo():
+    x: Bytes[5] = Bytes(b"")
+    """,
+            "not a variable or literal: 'Bytes'",
+        ),
+    ],
+)
+def test_parameterized_type_message(code, expected):
     with pytest.raises(InvalidReference) as excinfo:
         compiler.compile_code(code)
 
-    assert excinfo.value.message == "not a variable or literal: 'DynArray[uint256, 3]'"
+    assert excinfo.value.message == expected
