@@ -18,6 +18,7 @@ from vyper.exceptions import (
     StateAccessViolation,
     StructureException,
     TypeMismatch,
+    UnfoldableNode,
 )
 from vyper.semantics.analysis.base import (
     FunctionVisibility,
@@ -34,6 +35,7 @@ from vyper.semantics.analysis.utils import (
     validate_expected_type,
 )
 from vyper.semantics.data_locations import DataLocation
+from vyper.semantics.types import base
 from vyper.semantics.types.base import KwargSettings, VyperType
 from vyper.semantics.types.bytestrings import BytesT
 from vyper.semantics.types.infinity import is_runtime_sizable_return_type, is_runtime_sizable_type
@@ -1223,3 +1225,134 @@ def _generate_method_id(name: str, canonical_abi_types: List[str]) -> Dict[str, 
     function_sig = f"{name}({','.join(canonical_abi_types)})"
     selector = keccak256(function_sig.encode())[:4].hex()
     return {function_sig: int(selector, 16)}
+
+
+class BuiltinFunctionT(VyperType):
+    typeclass = "builtin_function"
+
+    _has_varargs = False
+    _inputs: list[tuple[str, Any]] = []
+    _kwargs: dict[str, KwargSettings] = {}
+    _modifiability: Modifiability = Modifiability.MODIFIABLE
+    _return_type: Optional[VyperType] = None
+    _equality_attrs = ("_id",)
+    _is_terminus = False
+    _can_reenter_and_write: bool = False
+    mutability: StateMutability = StateMutability.PURE
+
+    @property
+    def is_modifying(self) -> bool:
+        return self.mutability > StateMutability.VIEW
+
+    def get_mutability_at_call_site(self, node: vy_ast.Call) -> StateMutability:
+        return self.mutability
+
+    def can_reenter_and_write(self, node: vy_ast.Call) -> bool:
+        return self._can_reenter_and_write
+
+    # helper function to deal with TYPE_Ts
+    def _validate_single(self, arg: vy_ast.VyperNode, expected_type: VyperType) -> None:
+        if base.TYPE_T.any().compare_type(expected_type):
+            # try to parse the type - call type_from_annotation
+            # for its side effects (will throw if is not a type)
+            type_from_annotation(arg)
+        else:
+            validate_expected_type(arg, expected_type)
+
+    def _validate_arg_types(self, node: vy_ast.Call) -> None:
+        num_args = len(self._inputs)  # the number of args the signature indicates
+
+        expect_num_args: Any = num_args
+        if self._has_varargs:
+            # note special meaning for -1 in validate_call_args API
+            expect_num_args = (num_args, -1)
+
+        validate_call_args(node, expect_num_args, list(self._kwargs.keys()))
+
+        for arg, (_, expected) in zip(node.args, self._inputs):
+            # `expected` is sometimes not a VyperType
+            # This violates the contract of _validate_single, but it still works
+            self._validate_single(arg, expected)
+
+        for kwarg in node.keywords:
+            kwarg_settings = self._kwargs[kwarg.arg]
+            if (
+                kwarg_settings.require_literal
+                and get_modifiability(kwarg.value) > Modifiability.CONSTANT
+            ):
+                raise TypeMismatch("Value must be a literal", kwarg.value)
+            # `kwarg_settings.typ` is sometimes not a VyperType
+            # This violates the contract of _validate_single, but it still works
+            self._validate_single(kwarg.value, kwarg_settings.typ)
+
+        # typecheck varargs. we don't have type info from the signature,
+        # so ensure that the types of the args can be inferred exactly.
+        varargs = node.args[num_args:]
+        if len(varargs) > 0:
+            assert self._has_varargs  # double check validate_call_args
+        for arg in varargs:
+            # call get_exact_type_from_node for its side effects -
+            # ensures the type can be inferred exactly.
+            get_exact_type_from_node(arg)
+
+    def fetch_call_return(self, node: vy_ast.Call) -> Optional[VyperType]:
+        self._validate_arg_types(node)
+
+        return self._return_type
+
+    def infer_arg_types(self, node: vy_ast.Call, expected_return_typ=None) -> list[VyperType]:
+        self._validate_arg_types(node)
+        ret = [expected for (_, expected) in self._inputs]
+
+        # handle varargs.
+        n_known_args = len(self._inputs)
+        varargs = node.args[n_known_args:]
+        if len(varargs) > 0:
+            assert self._has_varargs
+        # varargs have no declared type, so a wildcard call return has no
+        # bound to resolve against and its wildcards resolve to INF
+        ret.extend(get_exact_type_from_node(arg).resolve_wildcard() for arg in varargs)
+        return ret
+
+    def infer_kwarg_types(self, node: vy_ast.Call) -> dict[str, VyperType]:
+        return {i.arg: self._kwargs[i.arg].typ for i in node.keywords}
+
+    def __repr__(self):
+        return f"(builtin) {self._id}"
+
+    def _try_fold(self, node):
+        raise UnfoldableNode(f"not foldable: {self}", node)
+
+
+def get_expr_writes_with_overrides(node: vy_ast.VyperNode) -> OrderedSet[VarAccess]:
+    return _get_expr_accesses_with_overrides(node, "writes")
+
+
+def get_expr_reads_with_overrides(node: vy_ast.VyperNode) -> OrderedSet[VarAccess]:
+    return _get_expr_accesses_with_overrides(node, "reads")
+
+
+def _get_expr_accesses_with_overrides(node: vy_ast.VyperNode, kind: str) -> OrderedSet[VarAccess]:
+    key = f"{kind}_with_overrides"
+    if key in node._metadata:
+        return node._metadata[key]
+    ret: OrderedSet[VarAccess] = OrderedSet()
+    # type expressions, e.g. `S` in `S(a=1)`, have no expr info
+    if isinstance(node, vy_ast.ExprNode) and node._expr_info is not None:
+        ret |= getattr(node._expr_info, f"_{kind}")
+    if isinstance(node, vy_ast.Call):
+        func_t = node.func._metadata.get("type")
+        if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
+            # overrides are resolved, and the functions a call can reach
+            # analysed, before any function body is analysed
+            callee = func_t.get_concrete_override()
+            for fn_t in (callee, *callee.reachable_internal_functions):
+                for s in getattr(fn_t, f"get_variable_{kind}")():
+                    # all calls to a function share its locals: keeping them
+                    # would reject e.g. `self.f()[self.f()[0]]`
+                    if s.variable.is_state_variable():
+                        ret.add(s)
+    for c in node._children:
+        ret |= _get_expr_accesses_with_overrides(c, kind)
+    node._metadata[key] = ret
+    return ret

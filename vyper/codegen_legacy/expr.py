@@ -42,7 +42,6 @@ from vyper.exceptions import (
     UnimplementedException,
     tag_exceptions,
 )
-from vyper.semantics.analysis.accesses import get_expr_writes_with_overrides
 from vyper.semantics.types import (
     AddressT,
     BoolT,
@@ -60,7 +59,12 @@ from vyper.semantics.types import (
     is_type_t,
 )
 from vyper.semantics.types.bytestrings import _BytestringT
-from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT
+from vyper.semantics.types.function import (
+    BuiltinFunctionT,
+    ContractFunctionT,
+    MemberFunctionT,
+    get_expr_writes_with_overrides,
+)
 from vyper.semantics.types.shortcuts import BYTES32_T, UINT256_T
 from vyper.utils import DECIMAL_DIVISOR, bytes_to_int, is_checksum_encoded
 from vyper.warnings import VyperWarning, vyper_warn
@@ -680,8 +684,6 @@ class Expr:
     # Function calls
     def parse_Call(self):
         # TODO fix cyclic import
-        from vyper.builtins._signatures import BuiltinFunctionT
-
         func = self.expr.func
         func_t = func._metadata["type"]
 
@@ -757,8 +759,6 @@ class Expr:
     @classmethod
     def handle_external_call(cls, expr, context):
         # TODO fix cyclic import
-        from vyper.builtins._signatures import BuiltinFunctionT
-
         call_node = expr.value
         assert isinstance(call_node, vy_ast.Call)
 

@@ -69,6 +69,7 @@ from vyper.semantics.types import (
     TYPE_T,
     AddressT,
     BoolT,
+    BuiltinFunctionT,
     BytesM_T,
     BytesT,
     DArrayT,
@@ -105,7 +106,7 @@ from vyper.warnings import vyper_warn
 
 from ._convert import convert
 from ._convert_rules import validate_convertibility
-from ._signatures import BuiltinFunctionT, process_inputs
+from ._signatures import process_inputs
 
 SHA256_ADDRESS = 2
 SHA256_BASE_GAS = 60
@@ -1100,7 +1101,7 @@ class RawCall(BuiltinFunctionT):
         return [self._inputs[0][1], data_type]
 
     # get the mutability, which is determined at a specific call site
-    def get_mutability_at_call_site(self, node: vy_ast.Call):
+    def get_mutability_at_call_site(self, node: vy_ast.Call) -> StateMutability:
         kw = {k.arg: k.value for k in node.keywords}
 
         is_static = kw.get("is_static_call", None)
@@ -1108,6 +1109,9 @@ class RawCall(BuiltinFunctionT):
             return StateMutability.VIEW
 
         return StateMutability.NONPAYABLE
+
+    def can_reenter_and_write(self, node: vy_ast.Call) -> bool:
+        return self.get_mutability_at_call_site(node) > StateMutability.VIEW
 
     @process_inputs
     def build_IR(self, expr, args, kwargs, context):
@@ -1226,6 +1230,7 @@ class RawCall(BuiltinFunctionT):
 
 class Send(BuiltinFunctionT):
     _id = "send"
+    _can_reenter_and_write = True
     _inputs = [("to", AddressT()), ("value", UINT256_T)]
     # default gas stipend is 0
     _kwargs = {"gas": KwargSettings(UINT256_T, 0)}
@@ -1614,6 +1619,7 @@ def _create_preamble(codesize):
 
 
 class _CreateBase(BuiltinFunctionT):
+    _can_reenter_and_write = True
     _kwargs = {
         "value": KwargSettings(UINT256_T, zero_value),
         "salt": KwargSettings(BYTES32_T, empty_value),

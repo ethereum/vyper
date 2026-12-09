@@ -26,10 +26,6 @@ from vyper.exceptions import (
 )
 
 # TODO consolidate some of these imports
-from vyper.semantics.analysis.accesses import (
-    get_expr_reads_with_overrides,
-    get_expr_writes_with_overrides,
-)
 from vyper.semantics.analysis.base import (
     Modifiability,
     ModuleInfo,
@@ -72,9 +68,12 @@ from vyper.semantics.types import (
     map_void,
 )
 from vyper.semantics.types.function import (
+    BuiltinFunctionT,
     ContractFunctionT,
     MemberFunctionT,
     StateMutability,
+    get_expr_reads_with_overrides,
+    get_expr_writes_with_overrides,
     is_ellipsis_body,
 )
 from vyper.semantics.types.infinity import (
@@ -187,19 +186,12 @@ def contains_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool = Fa
 
 
 def _emits_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool) -> bool:
-    # Delayed import avoids a cycle through the builtin registry.
-    from vyper.builtins.functions import RawCall, Send, _CreateBase
-
     if node.get_descendants(vy_ast.ExtCall, include_self=True):
         return True
 
-    # TODO: fix modifiability/mutability so that we can use it here
     for call in node.get_descendants(vy_ast.Call, include_self=True):
         func_t = call.func._metadata.get("type")
-        if isinstance(func_t, RawCall):
-            if func_t.get_mutability_at_call_site(call) > StateMutability.VIEW:
-                return True
-        elif isinstance(func_t, (Send, _CreateBase)):
+        if isinstance(func_t, BuiltinFunctionT) and func_t.can_reenter_and_write(call):
             return True
         elif include_unchecked and isinstance(func_t, ContractFunctionT):
             if func_t.is_constructor or func_t.is_abstract:
@@ -1440,12 +1432,7 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
         else:
             # builtin functions and interfaces
             if self.function_analyzer and hasattr(func_type, "mutability"):
-                from vyper.builtins.functions import RawCall
-
-                if isinstance(func_type, RawCall):
-                    # as opposed to other functions, raw_call's mutability
-                    # depends on its arguments, so we need to determine
-                    # it at each call site.
+                if isinstance(func_type, BuiltinFunctionT):
                     mutability = func_type.get_mutability_at_call_site(node)
                 else:
                     mutability = func_type.mutability

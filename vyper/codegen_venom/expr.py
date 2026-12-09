@@ -12,7 +12,6 @@ from typing import Optional
 
 import vyper.utils as util
 from vyper import ast as vy_ast
-from vyper.builtins._signatures import BuiltinFunctionT
 from vyper.codegen_shared.abi_utils import (
     calculate_type_for_external_return,
     needs_external_call_wrap,
@@ -52,7 +51,12 @@ from vyper.semantics.types import (
     type_contains_unbounded_sequence,
 )
 from vyper.semantics.types.base import VOID_TYPE
-from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT, StateMutability
+from vyper.semantics.types.function import (
+    BuiltinFunctionT,
+    ContractFunctionT,
+    MemberFunctionT,
+    StateMutability,
+)
 from vyper.semantics.types.shortcuts import BYTES32_T, UINT256_T
 from vyper.semantics.types.subscriptable import DArrayT, HashMapT, SArrayT
 from vyper.semantics.types.user import FlagT, StructT

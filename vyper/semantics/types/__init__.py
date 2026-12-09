@@ -1,7 +1,7 @@
 from . import primitives, subscriptable, user
 from .base import INF_T, TYPE_T, VOID_TYPE, BottomT, KwargSettings, VyperType, is_type_t, map_void
 from .bytestrings import BytesT, StringT, _BytestringT
-from .function import ContractFunctionT, MemberFunctionT
+from .function import BuiltinFunctionT, ContractFunctionT, MemberFunctionT
 from .infinity import (
     INF,
     WILDCARD,

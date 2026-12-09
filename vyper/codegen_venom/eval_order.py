@@ -3,9 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from vyper import ast as vy_ast
-from vyper.builtins._signatures import BuiltinFunctionT
 from vyper.exceptions import UnfoldableNode
-from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT
+from vyper.semantics.types.function import BuiltinFunctionT, ContractFunctionT, MemberFunctionT
 
 _STATEFUL_BUILTIN_IDS = {
     "raw_call",
