@@ -642,6 +642,9 @@ class TypeConstructor(VyperType):
     def get_member(self, key, node):
         raise InvalidReference(f"not a variable or literal: '{self.constructor._id}'", node)
 
+    def fetch_call_return(self, node):
+        raise InvalidReference(f"not a variable or literal: '{self.constructor._id}'", node)
+
     def get_subscripted_type(self, node):
 
         typ: VyperType = self.constructor.from_annotation(node)
