@@ -466,10 +466,9 @@ class VyperType:
         """
         raise StructureException(f"{self} is not callable", node)
 
-    @classmethod
     def get_subscripted_type(self, node: vy_ast.Subscript) -> VyperType:
         """
-        Return the type of a subscript expression, e.g. x[1]
+        Return the type of a subscript expression, e.g. my_list[1], map["hi"], Bytes[2], uint256[3]
 
         Arguments
         ---------
@@ -604,6 +603,7 @@ class TYPE_T(VyperType):
         raise UnknownAttribute("Value is not attributable", node)
 
     def validate_index_type(self, node: vy_ast.Subscript) -> None:
+        # validation done in get_subscripted_type
         pass
 
     def get_subscripted_type(self, node):
@@ -636,7 +636,7 @@ class TypeConstructor(VyperType):
         return f"type_constructor({self.constructor})"
 
     def validate_index_type(self, node):
-        # almost certainly wrong ?
+        # validation get_subscripted_type
         pass
 
     def get_member(self, key, node):

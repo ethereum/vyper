@@ -413,10 +413,6 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
             # TODO: This doesn't reuse the types, but they are cached, so maybe it's fine ?
             return [TYPE_T(TupleT.from_annotation(node))]
 
-            # Hoist the TYPE_T outside the tuple
-            # TODO: This doesn't validate
-            # return [TYPE_T(TupleT(tuple(t.typedef for t in types_list)))]
-
         # some elements are types, and some are values
         elif any(are_types):
             raise StructureException(
