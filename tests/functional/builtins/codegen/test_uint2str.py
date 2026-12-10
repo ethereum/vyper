@@ -62,3 +62,27 @@ def test():
     """
     with pytest.raises(InvalidType):
         compile_code(code)
+
+
+# GH 5461: arguments which legacy codegen does not cache in a variable
+# (`calldatasize`, `callvalue`, literals) must still compile
+@pytest.mark.parametrize(
+    "expr,value,expected",
+    [
+        ("len(msg.data)", 0, "4"),
+        ("msg.value", 0, "0"),
+        ("msg.value", 123, "123"),
+        ("convert(5, uint256)", 0, "5"),
+        ("convert(0, uint256)", 0, "0"),
+    ],
+)
+def test_uint2str_uncached_arg(get_contract, env, expr, value, expected):
+    code = f"""
+@external
+@payable
+def foo() -> String[78]:
+    return uint2str({expr})
+    """
+    c = get_contract(code)
+    env.set_balance(env.deployer, value)
+    assert c.foo(value=value) == expected
