@@ -100,3 +100,70 @@ def test_single_use_expansion_phi_operand_live_after_join():
     """
 
     _check_pre_post(pre, post)
+
+
+def test_single_use_expansion_phi_operand_live_across_nested_join():
+    """
+    A phi operand can stay live after a downstream join even when the same
+    variable is also a phi operand on another edge into that join.
+    """
+    pre = """
+    main:
+        %cond = calldataload 0
+        %cond2 = calldataload 32
+        %a = calldataload 64
+        %b = calldataload 96
+        jnz %cond, @no_join, @split
+    no_join:
+        jmp @j2
+    split:
+        jnz %cond2, @p1, @p2
+    p1:
+        jmp @j1
+    p2:
+        jmp @j1
+    j1:
+        %x = phi @p1, %a, @p2, %b
+        jmp @j2
+    j2:
+        %y = phi @no_join, %a, @j1, %x
+        jmp @after
+    after:
+        %z = add %y, %a
+        sink %z
+    """
+
+    post = """
+    main:
+        %1 = 0
+        %cond = calldataload %1
+        %2 = 32
+        %cond2 = calldataload %2
+        %3 = 64
+        %a = calldataload %3
+        %4 = 96
+        %b = calldataload %4
+        jnz %cond, @no_join, @split
+    no_join:
+        %6 = %a
+        jmp @j2
+    split:
+        jnz %cond2, @p1, @p2
+    p1:
+        %5 = %a
+        jmp @j1
+    p2:
+        jmp @j1
+    j1:
+        %x = phi @p1, %5, @p2, %b
+        jmp @j2
+    j2:
+        %y = phi @no_join, %6, @j1, %x
+        jmp @after
+    after:
+        %7 = %a
+        %z = add %y, %7
+        sink %z
+    """
+
+    _check_pre_post(pre, post)
