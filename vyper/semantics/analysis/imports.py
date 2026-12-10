@@ -74,14 +74,16 @@ class _ImportGraph:
             self.pop_path(module_ast)
 
 
-def try_parse_abi(file_input: FileInput) -> CompilerInput:
+def try_parse_abi(file_input: FileInput) -> JSONInput:
     try:
         s = json.loads(file_input.source_code)
-        if isinstance(s, dict) and "abi" in s:
-            s = s["abi"]
-        return JSONInput(**asdict(file_input), data=s)
-    except (ValueError, TypeError):
-        return file_input
+    except (ValueError, RecursionError) as e:
+        path = PurePath(file_input.path).as_posix()
+        raise StructureException(f"invalid JSON in interface file `{path}`: {e}")
+
+    if isinstance(s, dict) and "abi" in s:
+        s = s["abi"]
+    return JSONInput(**asdict(file_input), data=s)
 
 
 class ImportAnalyzer:
@@ -247,6 +249,10 @@ class ImportAnalyzer:
             if isinstance(file, FileInput):
                 file = try_parse_abi(file)
             assert isinstance(file, JSONInput)  # mypy hint
+
+            if not isinstance(file.data, list) or not all(isinstance(i, dict) for i in file.data):
+                json_path = PurePath(file.path).as_posix()
+                raise StructureException(f"interface file `{json_path}` is not a JSON ABI")
 
             return file, file.data
         except FileNotFoundError:
