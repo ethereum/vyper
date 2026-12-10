@@ -1004,7 +1004,7 @@ class VenomCodegenContext:
         assert isinstance(typ, _BytestringT)
         if vv.location is DataLocation.STORAGE or vv.location is DataLocation.TRANSIENT:
             buf_val = self.new_temporary_value(typ)
-            self.slot_to_memory(vv.operand, buf_val.operand, typ.storage_size_in_words, vv.location)
+            self.slot_to_memory(vv.operand, buf_val.operand, typ, vv.location)
             return buf_val
 
         if vv.location is DataLocation.IMMUTABLES:
@@ -1511,14 +1511,7 @@ class VenomCodegenContext:
         else:
             # Complex types: always need memory buffer for struct/tuple handling
             val = self.new_temporary_value(typ)
-            if typ.storage_size_in_words == 1:
-                # Single-word complex type: sload and store to memory
-                loaded = self.builder.sload(slot)
-                assert isinstance(val.operand, IRVariable)
-                self.builder.mstore(val.operand, loaded)
-            else:
-                # Multi-word: copy from storage to memory
-                self._load_storage_to_memory(slot, val.operand, typ.storage_size_in_words)
+            self.slot_to_memory(slot, val.operand, typ, DataLocation.STORAGE)
             return val.operand
 
     def store_storage(self, val: IROperand, slot: IROperand, typ: VyperType) -> None:
@@ -1535,17 +1528,18 @@ class VenomCodegenContext:
             self._store_memory_to_slots(val, slot, typ, transient=False)
 
     def slot_to_memory(
-        self, slot: IROperand, buf: IROperand, word_count: int, location: DataLocation
+        self, slot: IROperand, buf: IROperand, typ: VyperType, location: DataLocation
     ) -> None:
-        """Load word_count words from slot-addressed location to memory buffer.
+        """Load a value of type `typ` from slot-addressed location to memory.
 
         For slot-addressed locations (storage, transient) where slots
-        increment by 1.  For byte-addressed locations, use copy_to_memory.
+        increment by 1. Dynamic values copy only their live length rather
+        than their capacity. For byte-addressed locations, use copy_to_memory.
         """
         if location == DataLocation.STORAGE:
-            self._load_storage_to_memory(slot, buf, word_count)
+            self._load_slots_to_memory(slot, buf, typ, transient=False)
         elif location == DataLocation.TRANSIENT:
-            self._load_transient_to_memory(slot, buf, word_count)
+            self._load_slots_to_memory(slot, buf, typ, transient=True)
         else:  # pragma: nocover
             raise CompilerPanic(f"slot_to_memory: unexpected location {location}")
 
@@ -1637,18 +1631,113 @@ class VenomCodegenContext:
         b.append_block(exit_block)
         b.set_block(exit_block)
 
+    def _load_slots_to_memory(
+        self, slot: IROperand, buf: IROperand, typ: VyperType, transient: bool
+    ) -> None:
+        """Copy a value of type `typ` from storage or transient storage to memory.
+
+        Mirror `_store_memory_to_slots`: dynamic values copy their length and
+        live payload only, at any nesting depth, while subtrees without dynamic
+        data are copied whole.
+        """
+        b = self.builder
+        if transient:
+            load_word, prefix = b.tload, "t2m"
+        else:
+            load_word, prefix = b.sload, "s2m"
+
+        if not typ.abi_type.is_dynamic():
+            if typ.storage_size_in_words == 1:
+                assert isinstance(buf, IRVariable)
+                b.mstore(buf, load_word(slot))
+            else:
+                self._word_copy_loop(
+                    slot, buf, typ.storage_size_in_words, load_word, b.mstore, 1, 32, prefix
+                )
+            return
+
+        if isinstance(typ, _BytestringT):
+            length = load_word(slot)
+            assert isinstance(buf, IRVariable)
+            b.mstore(buf, length)
+            data_words = b.shr(IRLiteral(5), b.add(length, IRLiteral(31)))
+            src_data = b.add(slot, IRLiteral(1))
+            dst_data = b.add(buf, IRLiteral(32))
+            self._word_copy_loop(src_data, dst_data, data_words, load_word, b.mstore, 1, 32, prefix)
+            return
+
+        if isinstance(typ, DArrayT):
+            self._copy_dynarray_to_memory(slot, buf, typ, transient)
+            return
+
+        if isinstance(typ, SArrayT):
+            self._copy_elements_to_memory(
+                slot, buf, typ.value_type, IRLiteral(typ.count), transient
+            )
+            return
+
+        assert isinstance(typ, (StructT, TupleT))
+        mem_ofst = 0
+        slot_ofst = 0
+        for member_t in typ.tuple_members():
+            member_slot = self._with_byte_offset(slot, slot_ofst)
+            member_buf = self._with_byte_offset(buf, mem_ofst)
+            self._load_slots_to_memory(member_slot, member_buf, member_t, transient)
+            mem_ofst += member_t.memory_bytes_required
+            slot_ofst += member_t.storage_size_in_words
+
+    def _copy_dynarray_to_memory(
+        self, slot: IROperand, buf: IROperand, typ: DArrayT, transient: bool
+    ) -> None:
+        """Copy DynArray from slots to memory, reading only length + actual elements."""
+        b = self.builder
+        if transient:
+            load_word, prefix = b.tload, "t2m"
+        else:
+            load_word, prefix = b.sload, "s2m"
+
+        length = load_word(slot)
+        assert isinstance(buf, IRVariable)
+        b.mstore(buf, length)
+
+        # elements start after the length word, in storage and in memory
+        src_data = b.add(slot, IRLiteral(1))
+        dst_data = b.add(buf, IRLiteral(32))
+        elem_typ = typ.value_type
+        if not elem_typ.abi_type.is_dynamic():
+            elem_words = elem_typ.storage_size_in_words
+            word_count = b.mul(length, IRLiteral(elem_words))
+            self._word_copy_loop(src_data, dst_data, word_count, load_word, b.mstore, 1, 32, prefix)
+        else:
+            self._copy_elements_to_memory(src_data, dst_data, elem_typ, length, transient)
+
+    def _copy_elements_to_memory(
+        self,
+        slot: IROperand,
+        buf: IROperand,
+        elem_typ: VyperType,
+        count: IROperand,
+        transient: bool,
+    ) -> None:
+        """Copy `count` array elements of type `elem_typ` from the slots
+        starting at `slot` to memory `buf`, each by `_load_slots_to_memory`."""
+        b = self.builder
+        elem_mem_size = elem_typ.memory_bytes_required
+        elem_words = elem_typ.storage_size_in_words
+
+        def copy_element(counter: IRVariable) -> None:
+            src_slot = b.add(slot, b.mul(counter, IRLiteral(elem_words)))
+            dst = b.add(buf, b.mul(counter, IRLiteral(elem_mem_size)))
+            self._load_slots_to_memory(src_slot, dst, elem_typ, transient)
+
+        self.emit_counted_loop(count, copy_element, "slots_to_mem")
+
     def _bytestring_word_count(self, src: IROperand) -> IROperand:
         """The words a bytestring at memory `src` occupies: its length word
         and the words holding its bytes, 1 + ceil(length / 32)."""
         assert isinstance(src, IRVariable)
         b = self.builder
         return b.shr(IRLiteral(5), b.add(b.mload(src), IRLiteral(63)))
-
-    def _load_storage_to_memory(self, slot: IROperand, buf: IROperand, word_count: int) -> None:
-        """Load multi-word storage value to memory buffer."""
-        self._word_copy_loop(
-            slot, buf, word_count, self.builder.sload, self.builder.mstore, 1, 32, "s2m"
-        )
 
     def store_empty(self, dst: Ptr, typ: VyperType) -> None:
         """Write empty(typ) to `dst` in place.
@@ -1758,14 +1847,7 @@ class VenomCodegenContext:
         else:
             # Complex types: always need memory buffer for struct/tuple handling
             val = self.new_temporary_value(typ)
-            if typ.storage_size_in_words == 1:
-                # Single-word complex type: tload and store to memory
-                loaded = self.builder.tload(slot)
-                assert isinstance(val.operand, IRVariable)
-                self.builder.mstore(val.operand, loaded)
-            else:
-                # Multi-word: copy from transient storage to memory
-                self._load_transient_to_memory(slot, val.operand, typ.storage_size_in_words)
+            self.slot_to_memory(slot, val.operand, typ, DataLocation.TRANSIENT)
             return val.operand
 
     def store_transient(self, val: IROperand, slot: IROperand, typ: VyperType) -> None:
@@ -1780,12 +1862,6 @@ class VenomCodegenContext:
         else:
             # val is memory pointer, copy to transient storage
             self._store_memory_to_slots(val, slot, typ, transient=True)
-
-    def _load_transient_to_memory(self, slot: IROperand, buf: IROperand, word_count: int) -> None:
-        """Load multi-word transient storage value to memory buffer."""
-        self._word_copy_loop(
-            slot, buf, word_count, self.builder.tload, self.builder.mstore, 1, 32, "t2m"
-        )
 
     # === Immutables ===
 
