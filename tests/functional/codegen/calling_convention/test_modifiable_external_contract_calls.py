@@ -1,7 +1,7 @@
 import pytest
 
 from vyper.compiler import compile_code
-from vyper.exceptions import StructureException, SyntaxException, UnknownType
+from vyper.exceptions import StructureException, SyntaxException, UndeclaredDefinition
 
 
 def test_external_contract_call_declaration_expr(get_contract, tx_failed):
@@ -227,7 +227,7 @@ def foo(contract_address: address) -> int128:
     return self.bar_contract.bar()
     """
 
-    with pytest.raises(UnknownType):
+    with pytest.raises(UndeclaredDefinition):
         compile_code(contract_1)
 
 
@@ -236,7 +236,7 @@ def test_invalid_if_external_contract_doesnt_exist():
 modifiable_bar_contract: Bar
     """
 
-    with pytest.raises(UnknownType):
+    with pytest.raises(UndeclaredDefinition):
         compile_code(code)
 
 

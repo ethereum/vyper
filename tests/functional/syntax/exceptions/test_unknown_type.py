@@ -1,7 +1,7 @@
 import pytest
 
 from vyper import compiler
-from vyper.exceptions import UnknownType
+from vyper.exceptions import UndeclaredDefinition
 
 
 def test_unknown_type_exception():
@@ -10,6 +10,6 @@ def test_unknown_type_exception():
 def foobar(token: IERC20):
     pass
     """
-    with pytest.raises(UnknownType) as e:
+    with pytest.raises(UndeclaredDefinition) as e:
         compiler.compile_code(code)
     assert "(hint: )" not in str(e.value)

@@ -24,7 +24,7 @@ def f():
         compile_code(code)
 
     expected = """
- 'd' has not been declared.
+ No 'd' in scope
 
   function "f", line 7:12 
        6 def f():

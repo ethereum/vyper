@@ -62,8 +62,8 @@ class Namespace(dict):
 
     def __getitem__(self, key):
         if key not in self:
-            hint = get_levenshtein_error_suggestions(key, self, 0.2)
-            raise UndeclaredDefinition(f"'{key}' has not been declared.", hint=hint)
+            hint = get_levenshtein_error_suggestions(key, self, 0.3)
+            raise UndeclaredDefinition(f"No '{key}' in scope", hint=hint)
         return super().__getitem__(key)
 
     def __enter__(self):

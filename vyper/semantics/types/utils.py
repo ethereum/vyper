@@ -1,10 +1,6 @@
 from vyper import ast as vy_ast
-from vyper.compiler.input_bundle import BUILTIN
-from vyper.compiler.settings import get_global_settings
 from vyper.exceptions import (
     ArrayIndexException,
-    CompilerPanic,
-    FeatureException,
     InstantiationException,
     InvalidReference,
     InvalidType,
@@ -13,10 +9,9 @@ from vyper.exceptions import (
     UnknownType,
     VyperException,
 )
-from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.namespace import get_namespace
-from vyper.semantics.types.base import TYPE_T, BottomT, VyperType
+from vyper.semantics.types.base import TYPE_T, TypeConstructor, VyperType
 from vyper.semantics.types.infinity import (
     INF,
     WILDCARD,
@@ -72,8 +67,9 @@ def type_from_abi(abi_type: dict) -> VyperType:
         except UnknownType:
             raise UnknownType(f"ABI contains unknown type: {type_string}") from None
         try:
-            sarray_t = namespace["$SArrayT"]
-            return sarray_t(value_type, length)
+            from vyper.semantics.types.subscriptable import SArrayT
+
+            return SArrayT(value_type, length)
         except InvalidType:
             raise UnknownType(f"ABI contains unknown type: {type_string}") from None
 
@@ -87,6 +83,42 @@ def type_from_abi(abi_type: dict) -> VyperType:
             return t
         except KeyError:
             raise UnknownType(f"ABI contains unknown type: {type_string}") from None
+
+
+def _check_annotation_shape(node: vy_ast.VyperNode) -> bool:
+    """
+    Check the shape of the node is "type-like"
+
+    For example `a + b` can never be a type, no matter what `a` and `b` are
+    Allows us to provide a better error message
+    """
+    # cursed import cycle
+    from vyper.semantics.analysis.utils import get_exact_type_from_node
+
+    if isinstance(node, vy_ast.Tuple):
+        return all(_check_annotation_shape(element) for element in node.elements)
+
+    elif isinstance(node, vy_ast.Subscript):
+        return _check_annotation_shape(node.value)
+
+    elif isinstance(node, vy_ast.Attribute):
+        try:
+            base_t = get_exact_type_from_node(node.value, allow_type_exprs=True)
+        except (UndeclaredDefinition, InvalidReference):
+            # not even a valid reference
+            return False
+
+        # unwrap interfaces
+        if isinstance(base_t, TYPE_T):
+            base_t = base_t.typedef
+
+        return base_t._attribute_in_annotation
+
+    elif isinstance(node, vy_ast.Name):
+        return True
+
+    else:
+        return False
 
 
 def type_from_annotation(
@@ -105,103 +137,39 @@ def type_from_annotation(
     VyperType
         Type definition object.
     """
-    typ = _type_from_annotation(node)
+
+    # Cursed import cycle
+    from vyper.semantics.analysis.utils import get_exact_type_from_node
+
+    err_msg = f"'{node.node_source_code}' is not a type!"
+
+    valid_shape = _check_annotation_shape(node)
+
+    # get a better error message by checking if it could even be a type
+    if not valid_shape:
+        raise InvalidType(err_msg, node)
+
+    _typ = get_exact_type_from_node(node, allow_type_exprs=True)
+
+    if isinstance(_typ, TypeConstructor):
+        assert hasattr(_typ.constructor, "missing_subscript_msg")
+        raise StructureException(_typ.constructor.missing_subscript_msg(), node)
+
+    # cursed dependency cycle
+    from vyper.semantics.types.module import ModuleT
+
+    if isinstance(_typ, ModuleT):
+        typ = _typ
+    elif isinstance(_typ, TYPE_T):
+        typ = _typ.typedef
+    else:
+        raise InvalidType(err_msg, node)
 
     if location in typ._invalid_locations:
         location_str = "" if location is DataLocation.UNSET else f"in {location.name.lower()}"
         raise InstantiationException(f"{typ} is not instantiable {location_str}", node)
 
-    # TODO: cursed import cycle!
-    from vyper.semantics.types.primitives import DecimalT
-
-    # Gate uses of decimal outside of built-ins behind a flag
-    if isinstance(typ, DecimalT) and node.module_node.source_id != BUILTIN:
-        # is there a better place to put this check?
-        settings = get_global_settings()
-        if settings and not settings.get_enable_decimals():
-            raise FeatureException("decimals are not allowed unless `--enable-decimals` is set")
-
-    if isinstance(typ, BottomT):
-        raise InvalidType("`Never` is not allowed in user programs.", node)
-
     return typ
-
-
-def _type_from_annotation(node: vy_ast.VyperNode) -> VyperType:
-    namespace = get_namespace()
-
-    if isinstance(node, vy_ast.Tuple):
-        tuple_t = namespace["$TupleT"]
-        return tuple_t.from_annotation(node)
-
-    if isinstance(node, vy_ast.Subscript):
-        # ex. HashMap, DynArray, Bytes, static arrays
-        if node.value.get("id") in ("HashMap", "Bytes", "String", "DynArray"):
-            assert isinstance(node.value, vy_ast.Name)  # mypy hint
-            type_ctor = namespace[node.value.id]
-        else:
-            # like, address[5] or int256[5][5]
-            type_ctor = namespace["$SArrayT"]
-
-        return type_ctor.from_annotation(node)
-
-    # prepare a common error message
-    err_msg = f"'{node.node_source_code}' is not a type!"
-
-    if isinstance(node, vy_ast.Attribute):
-        # ex. SomeModule.SomeStruct
-
-        if isinstance(node.value, vy_ast.Attribute):
-            module_or_interface = _type_from_annotation(node.value)
-        elif isinstance(node.value, vy_ast.Name):
-            try:
-                module_or_interface = namespace[node.value.id]
-            except UndeclaredDefinition:
-                raise InvalidType(err_msg, node) from None
-        else:
-            raise InvalidType(err_msg, node)
-
-        if hasattr(module_or_interface, "module_t"):  # i.e., it's a ModuleInfo
-            module_or_interface = module_or_interface.module_t
-
-        if not isinstance(module_or_interface, VyperType):
-            raise InvalidType(err_msg, node)
-
-        if not module_or_interface._attribute_in_annotation:
-            raise InvalidType(err_msg, node)
-
-        type_t = module_or_interface.get_type_member(node.attr, node)  # type: ignore
-        assert isinstance(type_t, TYPE_T)  # sanity check
-        return type_t.typedef
-
-    if not isinstance(node, vy_ast.Name):
-        # maybe handle this somewhere upstream in ast validation
-        raise InvalidType(err_msg, node)
-
-    if node.id not in namespace:
-        hint = get_levenshtein_error_suggestions(node.node_source_code, namespace, 0.3)
-        raise UnknownType(
-            f"No builtin or user-defined type named '{node.node_source_code}'.", node, hint=hint
-        ) from None
-
-    typ_ = namespace[node.id]
-    if hasattr(typ_, "from_annotation"):
-        # cases where the object in the namespace is an uninstantiated
-        # type object, ex. Bytestring or DynArray (with no length provided).
-        # call from_annotation to produce a better error message.
-        typ_.from_annotation(node)
-
-    if hasattr(typ_, "module_t"):  # it's a ModuleInfo
-        typ_ = typ_.module_t
-
-    if not isinstance(typ_, VyperType):
-        from vyper.semantics.analysis.base import VarInfo
-
-        if isinstance(typ_, VarInfo):
-            raise InvalidType(err_msg, node)
-        raise CompilerPanic(f"Not a type: {typ_}", node)  # pragma: no cover
-
-    return typ_
 
 
 def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:

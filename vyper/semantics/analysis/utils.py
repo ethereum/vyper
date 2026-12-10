@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, List
 from vyper import ast as vy_ast
 from vyper.exceptions import (
     CompilerPanic,
+    ExceptionList,
+    FeatureException,
     InstantiationException,
     InvalidAttribute,
     InvalidLiteral,
@@ -25,13 +27,15 @@ from vyper.semantics.analysis.common import VyperNodeVisitorBase
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.namespace import get_namespace
-from vyper.semantics.types.base import TYPE_T, BottomT, VyperType
+from vyper.semantics.types.base import TYPE_T, BottomT, TypeConstructor, VyperType
 from vyper.semantics.types.bytestrings import BytesT, StringT
 
 if TYPE_CHECKING:
     from vyper.semantics.types.module import ModuleT
 
-from vyper.semantics.types.primitives import AddressT, BoolT, BytesM_T, IntegerT
+from vyper.compiler.input_bundle import BUILTIN
+from vyper.compiler.settings import get_global_settings
+from vyper.semantics.types.primitives import AddressT, BoolT, BytesM_T, DecimalT, IntegerT
 from vyper.semantics.types.subscriptable import DArrayT, SArrayT, TupleT
 from vyper.utils import OrderedSet, int_to_fourbytes, is_checksum_encoded
 from vyper.warnings import Deprecation, vyper_warn
@@ -71,6 +75,8 @@ def uses_state(var_accesses: Iterable[VarAccess]) -> bool:
 def _raise_if_type(t: VyperType, node: vy_ast.VyperNode):
     if isinstance(t, TYPE_T):
         raise InvalidReference(f"not a variable or literal: '{t.typedef}'", node)
+    if isinstance(t, TypeConstructor):
+        raise InvalidReference(f"not a variable or literal: '{t.constructor._id}'", node)
 
 
 class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
@@ -337,23 +343,32 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
             raise InvalidReference(f"'{name}'", node, hint=f"did you mean self.{name}?")
 
         try:
-            t = self.namespace[node.id]
-            # when this is a type, we want to lower it
-            if isinstance(t, TYPE_T):
-                return [t]
-            if isinstance(t, VyperType):
-                # TYPE_T is used to handle cases where a type can occur in call or
-                # attribute conditions, like Flag.foo or MyStruct({...})
-                return [TYPE_T(t)]
+            x = self.namespace[name]
 
-            if isinstance(t, type) and issubclass(t, VyperType):
-                # parameterized types (`Bytes`, `String`, `DynArray`, `HashMap`)
-                # are in the namespace as the class, not an instance, so they
-                # reach here instead of the TYPE_T branch above. they are type
-                # constructors, not values.
-                raise InvalidReference(f"not a variable or literal: '{node.id}'", node)
+            # x is a type, return a "type of a type"
+            if isinstance(x, VyperType):
 
-            return [t.typ]
+                # Gate uses of decimal outside of built-ins behind a flag
+                if isinstance(x, DecimalT) and node.module_node.source_id != BUILTIN:
+                    # is there a better place to put this check?
+                    settings = get_global_settings()
+                    if settings and not settings.get_enable_decimals():
+                        raise FeatureException(
+                            "decimals are not allowed unless `--enable-decimals` is set"
+                        )
+
+                if isinstance(x, BottomT):
+                    raise InvalidType("`Never` is not allowed in user programs.", node)
+
+                return [TYPE_T(x)]
+
+            # x is the class of a type (`Bytes`, `String`, `DynArray`, `HashMap`),
+            # return a type constructor
+            if isinstance(x, type) and issubclass(x, VyperType):
+                return [TypeConstructor(x)]
+
+            # x is a value, return its assigned type
+            return [x.typ]
 
         except VyperException as exc:
             raise exc.with_annotation(node) from None
@@ -363,11 +378,11 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
         if isinstance(node.value, (vy_ast.List, vy_ast.Subscript)):
             # no expected type reaches the base (cf. `ExprVisitor.visit_Subscript`),
             # so its wildcards are not kept
-            types_list = get_possible_types_from_node(node.value)
+            types_list = get_possible_types_from_node(node.value, allow_type_exprs=True)
             ret = []
             for t in types_list:
                 t.validate_index_type(node.slice)
-                elem_t = t.get_subscripted_type(node.slice)
+                elem_t = t.get_subscripted_type(node)
 
                 # skip duplicates, can happen because of `[x][0]`:
                 # `types_list` for `[x]` is `[DArray(T,1), SArray(T, 1)]`
@@ -377,21 +392,44 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
                     ret.append(elem_t)
             return ret
 
-        t = get_exact_type_from_node(node.value)
+        t = get_exact_type_from_node(node.value, allow_type_exprs=True)
         t.validate_index_type(node.slice)
-        return [t.get_subscripted_type(node.slice)]
+        return [t.get_subscripted_type(node)]
 
     def visit_Tuple(self, node):
-        types_list = [self._exact_type(i) for i in node.elements]
-        return [TupleT(types_list)]
+        types_list = [self._exact_type(i, allow_type_exprs=True) for i in node.elements]
 
-    def _exact_type(self, node):
+        # validate the list contains no type constructors
+        err_list = ExceptionList()
+        for t, n in zip(types_list, node.elements):
+            if isinstance(t, TypeConstructor):
+                err_list.append(StructureException(t.constructor.missing_subscript_msg(), n))
+        err_list.raise_if_not_empty()
+
+        are_types = [isinstance(t, TYPE_T) for t in types_list]
+
+        # every element is a type
+        if all(are_types):
+            # TODO: This doesn't reuse the types, but they are cached, so maybe it's fine ?
+            return [TYPE_T(TupleT.from_annotation(node))]
+
+        # some elements are types, and some are values
+        elif any(are_types):
+            raise StructureException(
+                "Invalid tuple: some of its elements are types, and some are values", node
+            )
+
+        # all elements are values
+        else:
+            return [TupleT(types_list)]
+
+    def _exact_type(self, node, allow_type_exprs: bool = False):
         # like `get_exact_type_from_node`, but a member which is not typed
         # yet keeps its wildcards if this synthesizer does
         if not self.keep_wildcards or "type" in node._metadata:
-            return get_exact_type_from_node(node)
+            return get_exact_type_from_node(node, allow_type_exprs=allow_type_exprs)
 
-        types_list = self.visit(node)
+        types_list = self.visit(node, allow_type_exprs=allow_type_exprs)
         if len(types_list) > 1:
             raise StructureException("Ambiguous type", node)
         return types_list[0]
@@ -531,6 +569,10 @@ def _get_expr_info_helper(node: vy_ast.ExprNode, allow_type_exprs: bool = False)
         if isinstance(info, VyperType):
             return ExprInfo(TYPE_T(info), modifiability=Modifiability.CONSTANT)
 
+        if isinstance(info, type) and issubclass(info, VyperType):
+            # catch `Bytes`, `String`, `DynArray`, and `HashMap`
+            raise InvalidReference(f"not a variable or literal: '{info._id}'", node)
+
         raise CompilerPanic(f"unreachable! {info}", node)
 
     if isinstance(node, vy_ast.Attribute):
@@ -576,7 +618,7 @@ def _get_expr_info_helper(node: vy_ast.ExprNode, allow_type_exprs: bool = False)
 
     # If it's a Subscript, propagate the subscriptable varinfo
     if isinstance(node, vy_ast.Subscript):
-        info = get_expr_info(node.value)
+        info = get_expr_info(node.value, allow_type_exprs=True)
 
         # the expression is only as modifiable as its most modifiable
         # part. e.g. `a[block.number]` is not a compile-time constant,

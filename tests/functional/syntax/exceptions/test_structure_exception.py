@@ -1,7 +1,7 @@
 import pytest
 
 from vyper import compiler
-from vyper.exceptions import InvalidType, StructureException
+from vyper.exceptions import InvalidType, StructureException, VyperException
 
 fail_list = [
     """
@@ -115,17 +115,88 @@ interface Bar:
     """,
 ]
 
+BYTES_MSG = "Cannot declare Bytes type without a maximum length, e.g. Bytes[5]"
 
-# a parameterized type name is only a bad reference in value position. in type
-# position it keeps its own message, which says how to parameterize it
+DYNARRAY_MSG = "DynArray must be defined with base type and max length, e.g. DynArray[bool, 5]"
+
+HASHMAP_MSG = (
+    "HashMap must be defined with a key type and a value type, e.g. my_hashmap: HashMap[k, v]"
+)
+
+
 @pytest.mark.parametrize(
-    "bad_code,expected",
+    "bad_type,expected",
     [
-        ('@external\ndef foo():\n    x: Bytes = b""\n', "without a maximum length"),
-        ("@external\ndef foo():\n    x: DynArray = []\n", "base type and max length"),
-        ("m: HashMap\n", "key type and a value type"),
+        ("Bytes", BYTES_MSG),
+        ("DynArray", DYNARRAY_MSG),
+        ("DynArray[uint256]", DYNARRAY_MSG),
+        ("DynArray[4]", DYNARRAY_MSG),
+        ("DynArray[uint256, 4, 5]", DYNARRAY_MSG),
+        ("HashMap", HASHMAP_MSG),
+        ("HashMap[uint256]", HASHMAP_MSG),
+        ("HashMap[uint256, uint256, uint256]", HASHMAP_MSG),
+        ("(uint256, Bytes)", BYTES_MSG),
     ],
 )
-def test_unparameterized_type_annotation(bad_code, expected):
-    with pytest.raises(StructureException, match=expected):
-        compiler.compile_code(bad_code)
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        lambda t: t,
+        lambda t: f"(uint256, {t})",
+        lambda t: f"({t}, uint256)",
+        lambda t: f"DynArray[{t}, 42]",
+        lambda t: f"HashMap[{t}, uint256]",
+        lambda t: f"HashMap[uint256, {t}]",
+    ],
+)
+def test_unparameterized_type_annotation(bad_type, expected, wrapper):
+    code = f"x: {wrapper(bad_type)}"
+    with pytest.raises(StructureException) as excinfo:
+        compiler.compile_code(code)
+
+    assert excinfo.value.message == expected
+
+
+def test_tuple_mixing_types_and_values():
+    code = """
+y: constant(uint256) = 4
+
+x: (uint256, y)
+    """
+    with pytest.raises(StructureException) as excinfo:
+        compiler.compile_code(code)
+    expected_msg = "Invalid tuple: some of its elements are types, and some are values"
+    assert excinfo.value.message == expected_msg
+
+
+def test_tuple_multiple_type_constructors():
+    code = """
+x: (Bytes, DynArray)
+    """
+    with pytest.raises(VyperException) as excinfo:
+        compiler.compile_code(code)
+
+    assert type(excinfo.value) is VyperException
+
+    expected = f"""
+Compilation failed with the following errors:
+
+StructureException: {DYNARRAY_MSG}
+
+  line 2:11 
+       1
+  ---> 2 x: (Bytes, DynArray)
+  ------------------^
+       3
+
+
+StructureException: {BYTES_MSG}
+
+  line 2:4 
+       1
+  ---> 2 x: (Bytes, DynArray)
+  -----------^
+       3
+"""[1:]  # noqa: W291
+
+    assert excinfo.value.message == expected

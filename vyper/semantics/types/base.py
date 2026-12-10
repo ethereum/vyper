@@ -10,6 +10,7 @@ from vyper.exceptions import (
     CompilerPanic,
     InvalidLiteral,
     InvalidOperation,
+    InvalidReference,
     NamespaceCollision,
     StructureException,
     UnknownAttribute,
@@ -465,15 +466,14 @@ class VyperType:
         """
         raise StructureException(f"{self} is not callable", node)
 
-    @classmethod
-    def get_subscripted_type(self, node: vy_ast.VyperNode) -> None:
+    def get_subscripted_type(self, node: vy_ast.Subscript) -> VyperType:
         """
-        Return the type of a subscript expression, e.g. x[1]
+        Return the type of a subscript expression, e.g. my_list[1], map["hi"], Bytes[2], uint256[3]
 
         Arguments
         ---------
-        node: Index
-            Vyper ast node from the `slice` member of a Subscript node
+        node: Subscript
+            Subscript node
 
         Returns
         -------
@@ -564,7 +564,8 @@ def map_void(typ: Optional[VyperType]) -> VyperType:
 class TYPE_T(VyperType):
     def __init__(self, typedef):
         super().__init__()
-
+        # make sure we don't double wrap a type
+        assert not isinstance(typedef, TYPE_T)
         self.typedef = typedef
 
     @property
@@ -600,6 +601,55 @@ class TYPE_T(VyperType):
         if hasattr(self.typedef, "get_type_member"):
             return self.typedef.get_type_member(key, node)
         raise UnknownAttribute("Value is not attributable", node)
+
+    def validate_index_type(self, node: vy_ast.Subscript) -> None:
+        # validation done in get_subscripted_type
+        pass
+
+    def get_subscripted_type(self, node):
+        # subscripting a type produces a static array, ex. `uint256[3]`
+
+        # cursed cyclic import
+        from vyper.semantics.types import SArrayT
+
+        return TYPE_T(SArrayT.from_annotation(node))
+
+
+class TypeConstructor(VyperType):
+    """
+    Represents an "incomplete type", something which requires a subscript to become a type.
+    For example `Bytes` is not a valid type, but `Bytes[5]` is.
+
+    Currently all type constructors are built-ins.
+
+    NOTE: This is "the constructor of a type" not "the type of a constructor" !
+    """
+
+    constructor: type[VyperType]
+
+    def __init__(self, constructor):
+        super().__init__()
+
+        self.constructor = constructor
+
+    def __repr__(self):
+        return f"type_constructor({self.constructor})"
+
+    def validate_index_type(self, node):
+        # validation get_subscripted_type
+        pass
+
+    def get_member(self, key, node):
+        raise InvalidReference(f"not a variable or literal: '{self.constructor._id}'", node)
+
+    def fetch_call_return(self, node):
+        raise InvalidReference(f"not a variable or literal: '{self.constructor._id}'", node)
+
+    def get_subscripted_type(self, node):
+
+        typ: VyperType = self.constructor.from_annotation(node)
+
+        return TYPE_T(typ)
 
 
 def is_type_t(x: VyperType, t: type) -> TypeGuard[TYPE_T]:

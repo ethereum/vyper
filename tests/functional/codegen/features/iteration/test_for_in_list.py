@@ -13,7 +13,7 @@ from vyper.exceptions import (
     StructureException,
     SyntaxException,
     TypeMismatch,
-    UnknownType,
+    UndeclaredDefinition,
 )
 
 BASIC_FOR_LOOP_CODE = [
@@ -845,7 +845,7 @@ def foo():
     for i: uint9 in [1, 2, 3]:
         pass
     """,
-        UnknownType,
+        UndeclaredDefinition,
     ),
     # Mismatch between iterator and iterable types: struct
     (
