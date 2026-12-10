@@ -16,6 +16,7 @@ from vyper.codegen_legacy.core import (
     wrap_value_for_external_return,
 )
 from vyper.codegen_legacy.ir_node import Encoding, IRnode
+from vyper.codegen_shared.abi_utils import abi_encoding_matches_vyper
 from vyper.evm.address_space import MEMORY
 from vyper.exceptions import TypeCheckFailure
 from vyper.semantics.types import InterfaceT, TupleT
@@ -150,10 +151,21 @@ def _unpack_returndata(buf, fn_type, call_kwargs, contract_address, context, exp
         #    do the other stuff
 
         override_value = wrap_value_for_external_return(call_kwargs.default_return_value)
+
+        dst = return_buf
+        if dst.encoding == Encoding.ABI:
+            # return_buf is the returndata buffer itself (no clamping was
+            # needed). that only happens for static types, whose ABI layout
+            # matches vyper's memory layout, so write the override value
+            # into it as a vyper-encoded value.
+            assert abi_encoding_matches_vyper(dst.typ)
+            dst = copy.copy(dst)
+            dst.encoding = Encoding.VYPER
+
         stomp_return_buffer = ["seq"]
         if not call_kwargs.skip_contract_check:
             stomp_return_buffer.append(_extcodesize_check(contract_address))
-        stomp_return_buffer.append(make_setter(return_buf, override_value))
+        stomp_return_buffer.append(make_setter(dst, override_value))
         unpacker = ["if", ["eq", "returndatasize", 0], stomp_return_buffer, unpacker]
 
     unpacker = ["seq", unpacker, return_buf]
