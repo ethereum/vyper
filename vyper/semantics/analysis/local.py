@@ -316,6 +316,23 @@ def _get_module_chain(node: vy_ast.ExprNode) -> list[ModuleInfo]:
     return ret
 
 
+def _get_module_ownership(
+    module_infos: list[ModuleInfo], ix: int, node: vy_ast.VyperNode
+) -> ModuleOwnership:
+    # ownership of nested modules (e.g. `initializes: lib1.lib2`) is
+    # recorded per module, see `ModuleAnalyzer._set_ownership()`.
+    # for `lib1.lib2.lib3`, ownership of `lib3` can be recorded by this
+    # module, or by any module along the path (`lib1`, `lib2`).
+    module_info = module_infos[ix]
+    ret = module_info.ownership
+    scopes = [node.module_node] + [mi.module_t._module for mi in module_infos[:ix]]
+    for module_node in scopes:
+        nested = module_node._metadata.get("nested_module_ownership", {})
+        if module_info.decl_node in nested:
+            ret = max(ret, nested[module_info.decl_node].ownership)
+    return ret
+
+
 def check_module_uses(node: vy_ast.ExprNode) -> Optional[ModuleInfo]:
     """
     validate module usage, and that if we use lib1.lib2.<state>, that
@@ -329,8 +346,8 @@ def check_module_uses(node: vy_ast.ExprNode) -> Optional[ModuleInfo]:
     if len(module_infos) == 0:
         return None
 
-    for module_info in module_infos:
-        if module_info.ownership < ModuleOwnership.USES:
+    for ix, module_info in enumerate(module_infos):
+        if _get_module_ownership(module_infos, ix, node) < ModuleOwnership.USES:
             msg = f"Cannot access `{module_info.alias}` state!\n  note that"
             # CMC 2024-04-12 add UX note about nonreentrant. might be nice
             # in the future to be more specific about exactly which state is
@@ -441,8 +458,8 @@ def check_module_uses_for_abstract(
         msg += f"`{best_path}.{func_t.name}`, call that instead."
         raise CallViolation(msg, node)
 
-    for module_info in module_infos:
-        if module_info.ownership < ModuleOwnership.USES:
+    for ix, module_info in enumerate(module_infos):
+        if _get_module_ownership(module_infos, ix, node) < ModuleOwnership.USES:
             msg = f"Cannot access abstract methods of `{module_info.alias}`"
 
             hint = f"add `uses: {module_info.alias}` "

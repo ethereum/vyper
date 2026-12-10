@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from itertools import zip_longest
 from typing import Optional
 
@@ -615,11 +616,32 @@ class ModuleAnalyzer(VyperNodeVisitorBase[None]):
 
             # note: try to refactor - not a huge fan of mutating the
             # ModuleInfo after it's constructed
-            module_info.set_ownership(ModuleOwnership.USES, item)
+            self._set_ownership(item, module_info, ModuleOwnership.USES, item)
 
             used_modules.append(module_info)
 
         node._metadata["uses_info"] = UsesInfo(used_modules, node)
+
+    def _set_ownership(
+        self,
+        module_ref: vy_ast.ExprNode,
+        module_info: ModuleInfo,
+        ownership: ModuleOwnership,
+        node: vy_ast.VyperNode,
+    ) -> None:
+        if isinstance(module_ref, vy_ast.Name):
+            # the ModuleInfo belongs to this module's namespace
+            module_info.set_ownership(ownership, node)
+            return
+
+        # e.g. `initializes: lib1.lib2`. the ModuleInfo for `lib2` is a
+        # member of `lib1`'s type, which is shared by every module that
+        # imports `lib1`. record the ownership on a copy which is local
+        # to this module, so that it does not leak into other modules.
+        # keyed by the import node, there is one ModuleInfo per import.
+        nested = self.ast._metadata.setdefault("nested_module_ownership", {})
+        local_info = nested.setdefault(module_info.decl_node, dataclasses.replace(module_info))
+        local_info.set_ownership(ownership, node)
 
     def visit_InitializesDecl(self, node):
         annotation = node.annotation
@@ -705,7 +727,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase[None]):
 
         # note: try to refactor. not a huge fan of mutating the
         # ModuleInfo after it's constructed
-        module_info.set_ownership(ModuleOwnership.INITIALIZES, node)
+        self._set_ownership(module_ref, module_info, ModuleOwnership.INITIALIZES, node)
         node._metadata["initializes_info"] = InitializesInfo(module_info, dependencies, node)
 
     def visit_ExportsDecl(self, node):
