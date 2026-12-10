@@ -21,3 +21,22 @@ def a() -> Bytes[24577]:
 """
     with pytest.warns(vyper.warnings.ContractSizeLimit):
         vyper.compile_code(code, output_formats=["bytecode_runtime"])
+
+
+def test_contract_size_exceeded_with_immutables():
+    # GH 3923: the deployed code includes the immutables section, which
+    # is appended to the runtime bytecode at deploy time.
+    elems = ", ".join(str(i) for i in range(766))
+    code = f"""
+t: public(immutable(uint256[766]))
+
+@external
+def info() -> uint256:
+    return self.codesize
+
+@deploy
+def __init__():
+    self.t = [{elems}]
+"""
+    with pytest.warns(vyper.warnings.ContractSizeLimit):
+        vyper.compile_code(code, output_formats=["bytecode_runtime"])
