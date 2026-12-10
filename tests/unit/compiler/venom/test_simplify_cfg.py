@@ -362,3 +362,44 @@ def test_data_section_label_chain():
 
     # the jump chain b1 -> b2 -> b3 collapses; @b1 must resolve all the way to @b3
     assert ctx.data_segment[0].data_items[0].data == IRLabel("b3")
+
+
+def test_collapse_chained_blocks_cfg_mutation():
+    """
+    Regression test for GH issue #5466: collapsing the ternary chain makes
+    `exit` a jump-only block. When the loop back-edge re-enters `header`, the
+    bypass of `exit` mutates `header`'s successor set during the outer DFS.
+    """
+    pre = """
+    _global:
+        %cond = source
+        jnz %cond, @header, @end
+    header:
+        jnz %cond, @body, @exit
+    exit:
+        jnz %cond, @target, @intermediate
+    intermediate:
+        jmp @target
+    target:
+        jmp @end
+    body:
+        %x = source
+        jmp @header
+    end:
+        stop
+    """
+
+    post = """
+    _global:
+        %cond = source
+        jnz %cond, @header, @end
+    header:
+        jnz %cond, @body, @end
+    body:
+        %x = source
+        jmp @header
+    end:
+        stop
+    """
+
+    _check_pre_post(pre, post, hevm=False)
