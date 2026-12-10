@@ -143,6 +143,37 @@ def poc():
     assert e.value.hint == _HINT
 
 
+@pytest.mark.parametrize("push", ["append(self.f())", "extend([self.f()])"])
+def test_push_abstract_override_shrinks_target(get_contract, make_input_bundle, tx_failed, push):
+    # the argument calls an abstract function whose override removes the target row
+    m = f"""
+rows: DynArray[DynArray[uint256, 2], 2]
+
+@abstract
+def f() -> uint256: ...
+
+def go():
+    self.rows[1].{push}
+    """
+    code = """
+import m
+initializes: m
+
+@override(m)
+def f() -> uint256:
+    m.rows.pop()
+    return 7
+
+@external
+def run(rows: DynArray[DynArray[uint256, 2], 2]):
+    m.rows = rows
+    m.go()
+    """
+    c = get_contract(code, input_bundle=make_input_bundle({"m.vy": m}))
+    with tx_failed():
+        c.run([[1], [2]])
+
+
 @pytest.mark.parametrize(
     "source",
     [
