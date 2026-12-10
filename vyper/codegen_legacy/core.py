@@ -1232,7 +1232,14 @@ def _complex_make_setter(left, right, hi=None):
             return copy_bytes(left, right, len_, len_)
 
     # general case, unroll
-    with left.cache_when_complex("_L") as (b1, left), right.cache_when_complex("_R") as (b2, right):
+    # Unrolling uses the rhs once per item. If it carries an eval-once symbol,
+    # cache it even when its optimized form is simple (e.g. a literal ternary
+    # whose dead arm contains an internal call).
+    force_cache_rhs = right.is_pointer and bool(right.unique_symbols)
+    with (
+        left.cache_when_complex("_L") as (b1, left),
+        right.cache_when_complex("_R", force=force_cache_rhs) as (b2, right),
+    ):
         for k in keys:
             l_i = get_element_ptr(left, k, array_bounds_check=False)
             r_i = get_element_ptr(right, k, array_bounds_check=False, hi=hi)
