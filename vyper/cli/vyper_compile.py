@@ -319,12 +319,15 @@ def _parse_args(argv):
     if output_formats == ("archive",):
         mode = "wb"
 
+    # encoding is invalid in binary mode
+    encoding = None if "b" in mode else "utf-8"
+
     if args.output_path:
-        with open(args.output_path, mode) as f:
+        with open(args.output_path, mode, encoding=encoding) as f:
             _cli_helper(f, output_formats, compiled)
     else:
         # https://stackoverflow.com/a/54073813
-        with os.fdopen(sys.stdout.fileno(), mode, closefd=False) as f:
+        with os.fdopen(sys.stdout.fileno(), mode, encoding=encoding, closefd=False) as f:
             _cli_helper(f, output_formats, compiled)
 
 

@@ -36,7 +36,7 @@ def _parse_args(argv):
 
 
 def compile_to_ir(input_file, output_formats, show_gas_estimates=False):
-    with open(input_file) as fh:
+    with open(input_file, encoding="utf-8") as fh:
         s_expressions = parse_s_exp(fh.read())
 
     if show_gas_estimates:
