@@ -93,7 +93,7 @@ def lower_ecrecover(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     return b.mload(output_buf._ptr)
 
 
-def lower_ecadd(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
+def lower_ecadd(node: vy_ast.Call, ctx: VenomCodegenContext) -> VyperValue:
     """
     ecadd(a, b) -> uint256[2]
 
@@ -104,7 +104,7 @@ def lower_ecadd(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     return _lower_ec_arith(node, ctx, precompile=6)
 
 
-def lower_ecmul(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
+def lower_ecmul(node: vy_ast.Call, ctx: VenomCodegenContext) -> VyperValue:
     """
     ecmul(point, scalar) -> uint256[2]
 
@@ -115,7 +115,7 @@ def lower_ecmul(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
     return _lower_ec_arith(node, ctx, precompile=7)
 
 
-def _lower_ec_arith(node: vy_ast.Call, ctx: VenomCodegenContext, precompile: int) -> IROperand:
+def _lower_ec_arith(node: vy_ast.Call, ctx: VenomCodegenContext, precompile: int) -> VyperValue:
     """
     Common implementation for ecadd/ecmul.
 
@@ -177,8 +177,8 @@ def _lower_ec_arith(node: vy_ast.Call, ctx: VenomCodegenContext, precompile: int
     )
     b.assert_(success)
 
-    # Return pointer to output buffer (it's a memory location with the result array)
-    return output_buf._ptr
+    # the result array lives in memory, so return it with its location
+    return VyperValue.from_ptr(output_buf.base_ptr(), node._metadata["type"])
 
 
 # =============================================================================

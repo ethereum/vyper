@@ -176,3 +176,47 @@ def foo() -> bool:
     """
     c = get_contract(code)
     assert c.foo() is True
+
+
+def test_ec_result_subscript(get_contract, tx_failed):
+    code = """
+@external
+def add_ix(x: uint256[2], y: uint256[2], i: uint256) -> uint256:
+    return ecadd(x, y)[i]
+
+@external
+def mul_ix(x: uint256[2], k: uint256, i: uint256) -> uint256:
+    return ecmul(x, k)[i]
+
+@external
+def add_y(x: uint256[2], y: uint256[2]) -> uint256:
+    return ecadd(x, y)[1]
+
+@external
+def mul_in(x: uint256[2], k: uint256, v: uint256) -> bool:
+    return v in ecmul(x, k)
+
+@external
+def pick(x: uint256[2], c: bool) -> uint256:
+    return (ecmul(x, 2) if c else ecmul(x, 3))[0]
+
+@external
+def two_results(x: uint256[2]) -> uint256:
+    return ecadd(x, x)[0] + ecmul(x, 3)[1]
+    """
+    c = get_contract(code)
+
+    assert c.add_ix(G1, G1, 0) == G1_times_two[0]
+    assert c.add_ix(G1, G1, 1) == G1_times_two[1]
+    assert c.mul_ix(G1, 3, 0) == G1_times_three[0]
+    assert c.mul_ix(G1, 3, 1) == G1_times_three[1]
+    assert c.add_y(G1, G1) == G1_times_two[1]
+    assert c.mul_in(G1, 3, G1_times_three[1]) is True
+    assert c.mul_in(G1, 3, 3) is False
+
+    assert c.pick(G1, True) == G1_times_two[0]
+    assert c.pick(G1, False) == G1_times_three[0]
+    assert c.two_results(G1) == G1_times_two[0] + G1_times_three[1]
+
+    with tx_failed():
+        c.add_ix(G1, G1, 2)
