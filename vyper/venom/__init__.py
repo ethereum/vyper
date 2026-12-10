@@ -164,9 +164,11 @@ def run_passes_on(ctx: IRContext, flags: VenomOptimizationFlags, disable_mem_che
     ir_analyses: dict[IRFunction, IRAnalysesCache] = {}
     # Pre-SSA frontend IR can contain loop-carried values which are repaired by
     # MakeSSA. Only validate invariants that must already hold before passes.
+    # check_calling_convention runs first: it validates operand counts that
+    # the memory inspection in check_mem_ops assumes (e.g. for `log`).
+    check_calling_convention(ctx)
     if not disable_mem_checks:
         check_mem_ops(ctx)
-    check_calling_convention(ctx)
     for fn in ctx.functions.values():
         ir_analyses[fn] = IRAnalysesCache(fn)
 

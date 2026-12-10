@@ -161,7 +161,7 @@ def test_cfg_normalization_with_phi():
         jnz %should_continue, @loop_header, @exit
 
     exit:
-        return %counter
+        sink %counter
     }
     """
 
@@ -224,7 +224,7 @@ def test_phi_forwarding():
 
     exit:
         %final = phi @merge, %result, @alternate, %alt_result
-        return %final
+        sink %final
     }
     """
 
@@ -270,7 +270,7 @@ def test_complex_phi_dependencies():
 
     exit:
         %final = add %x, %y
-        return %final
+        sink %final
     }
     """
 

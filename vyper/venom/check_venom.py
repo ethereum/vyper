@@ -1,3 +1,4 @@
+from vyper.evm.opcodes import BASE_OPCODES, OPCODE_OVERRIDES
 from vyper.exceptions import CompilerPanic
 from vyper.venom.analysis import DFGAnalysis, IRAnalysesCache, VarDefinition
 from vyper.venom.basicblock import (
@@ -198,13 +199,39 @@ _FIXED_ARITY: dict[str, tuple[int, int, type[OpcodeArityError]]] = {
     "getfmp": (0, 1, GetfmpArityError),
     "setfmp": (1, 0, SetfmpArityError),
     "initial_fmp": (1, 1, InitialFmpArityError),
+    # venom-only instructions whose operands are read at fixed positions;
+    # instructions named after an EVM opcode are checked in _check_evm_arity
+    "iload": (1, 1, OpcodeArityError),
+    "istore": (2, 0, OpcodeArityError),
+    "dload": (1, 1, OpcodeArityError),
+    "dloadbytes": (3, 0, OpcodeArityError),
+    "assert": (1, 0, OpcodeArityError),
+    "assert_unreachable": (1, 0, OpcodeArityError),
 }
+
+# EVM opcode stack arities across all supported forks, so the check does
+# not depend on the target EVM version (forks only add or reprice opcodes)
+_EVM_OPCODES = BASE_OPCODES.copy()
+for _fork_opcodes in OPCODE_OVERRIDES.values():
+    _EVM_OPCODES.update(_fork_opcodes)
 
 
 def _check_fixed_arity(caller: IRFunction, inst: IRInstruction, errors: list[VenomError]) -> None:
     expected_operands, expected_outputs, err_cls = _FIXED_ARITY[inst.opcode]
     if len(inst.operands) != expected_operands or inst.num_outputs != expected_outputs:
         errors.append(err_cls(caller, inst))
+
+
+def _check_evm_arity(caller: IRFunction, inst: IRInstruction, errors: list[VenomError]) -> bool:
+    # an instruction named after an EVM opcode must take that opcode's stack
+    # inputs as operands and produce its stack outputs
+    evm_opcode = _EVM_OPCODES.get(inst.opcode.upper())
+    if evm_opcode is None:
+        return False
+    _, n_inputs, n_outputs, _ = evm_opcode
+    if len(inst.operands) != n_inputs or inst.num_outputs != n_outputs:
+        errors.append(OpcodeArityError(caller, inst))
+    return True
 
 
 class LogArityError(OpcodeArityError):
@@ -728,6 +755,8 @@ def find_calling_convention_errors(context: IRContext) -> list[VenomError]:
                     continue
                 if inst.opcode == "log":
                     _check_log_arity(caller, inst, errors)
+                    continue
+                if _check_evm_arity(caller, inst, errors):
                     continue
                 if inst.opcode == "memtop":
                     errors.append(
