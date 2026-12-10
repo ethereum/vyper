@@ -1507,14 +1507,44 @@ CREATE2_SENTINEL = dummy_node_for_type(BYTES32_T)
 
 # create helper functions
 # generates CREATE op sequence + zero check for result
-def _create_ir(value, buf, length, salt, revert_on_failure=True):
-    args = [value, buf, length]
+def _create_ir(value, buf, length, salt, revert_on_failure=True, check_initcode_size=True):
+    check_initcode_size = check_initcode_size and version_check(begin="shanghai")
     create_op = "create"
     if salt is not CREATE2_SENTINEL:
         create_op = "create2"
-        args.append(salt)
 
-    ret = IRnode.from_list(ensure_eval_once("create_builtin", [create_op, *args]))
+    if not check_initcode_size:
+        args = [value, buf, length]
+        if salt is not CREATE2_SENTINEL:
+            args.append(salt)
+        ret = IRnode.from_list(ensure_eval_once("create_builtin", [create_op, *args]))
+    else:
+        length = IRnode.from_list(length)
+        with length.cache_when_complex("create_len") as (b1, length):
+            args = [value, buf, length]
+            if salt is not CREATE2_SENTINEL:
+                args.append(salt)
+
+            create = IRnode.from_list(ensure_eval_once("create_builtin", [create_op, *args]))
+            in_eip_3860_limit = ["le", length, EIP_3860_LIMIT]
+
+            if revert_on_failure:
+                ret = IRnode.from_list(["seq", ["assert", in_eip_3860_limit], create])
+            else:
+                ret = IRnode.from_list(
+                    [
+                        "with",
+                        "create_result",
+                        0,
+                        [
+                            "seq",
+                            ["if", in_eip_3860_limit, ["set", "create_result", create]],
+                            "create_result",
+                        ],
+                    ]
+                )
+
+            ret = b1.resolve(ret)
 
     if not revert_on_failure:
         return ret
@@ -1704,7 +1734,10 @@ class RawCreate(_CreateBase):
                     argbuf, to_encode, context, bufsz=type_size_bound, returns_len=True
                 )
                 total_len = add_ofst(bytecode_len, argslen)
-                ret.append(_create_ir(value, buf, total_len, salt, revert_on_failure))
+                check_initcode_size = bufsz > EIP_3860_LIMIT
+                ret.append(
+                    _create_ir(value, buf, total_len, salt, revert_on_failure, check_initcode_size)
+                )
 
                 return b1.resolve(b2.resolve(IRnode.from_list(ret)))
 
@@ -1748,7 +1781,7 @@ class CreateMinimalProxyTo(_CreateBase):
             ["mstore", buf, forwarder_preamble],
             ["mstore", add_ofst(buf, preamble_length), aligned_target],
             ["mstore", add_ofst(buf, preamble_length + 20), forwarder_post],
-            _create_ir(value, buf, buf_len, salt, revert_on_failure),
+            _create_ir(value, buf, buf_len, salt, revert_on_failure, check_initcode_size=False),
         ]
 
 
@@ -1807,7 +1840,11 @@ class CreateCopyOf(_CreateBase):
                 buf = add_ofst(mem_ofst, 32 - preamble_len)
                 buf_len = ["add", codesize, preamble_len]
 
-                ir.append(_create_ir(value, buf, buf_len, salt, revert_on_failure))
+                ir.append(
+                    _create_ir(
+                        value, buf, buf_len, salt, revert_on_failure, check_initcode_size=False
+                    )
+                )
 
                 return b1.resolve(b2.resolve(ir))
 
@@ -1946,7 +1983,12 @@ class CreateFromBlueprint(_CreateBase):
 
                 length = ["add", codesize, encoded_args_len]
 
-                ir.append(_create_ir(value, mem_ofst, length, salt, revert_on_failure))
+                check_initcode_size = EIP_170_LIMIT + bufsz > EIP_3860_LIMIT
+                ir.append(
+                    _create_ir(
+                        value, mem_ofst, length, salt, revert_on_failure, check_initcode_size
+                    )
+                )
 
                 return b1.resolve(b2.resolve(ir))
 
