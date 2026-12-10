@@ -344,6 +344,11 @@ class Expr:
             sub.typ = typ
             return sub
         if isinstance(sub.typ, StructT) and self.expr.attr in sub.typ.member_types:
+            if sub.value == "multi":
+                # a struct literal is not a pointer. copy it to memory rather
+                # than picking out the member, so that the other members are
+                # still evaluated.
+                sub = ensure_in_memory(sub, self.context)
             return get_element_ptr(sub, self.expr.attr)
 
     def parse_Subscript(self):
