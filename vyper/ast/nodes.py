@@ -157,6 +157,13 @@ def _to_node(obj, parent):
     return obj
 
 
+def _copy_tree(value):
+    # if value is a Vyper node, copy it
+    if isinstance(value, VyperNode):
+        return value._copy_tree()
+    return value
+
+
 def _to_dict(value):
     # if value is a Vyper node, convert to a dict
     if isinstance(value, VyperNode):
@@ -430,11 +437,44 @@ class VyperNode:
         # set the "original node" so that exceptions can point to the original
         # node and not the folded node
         cls = node.__class__
+        content_cache = node._metadata.get("content_cache")
         # make a fresh copy so that the node metadata is fresh.
         node = cls(**{i: getattr(node, i) for i in node.get_fields() if hasattr(node, i)})
+        if content_cache is not None:
+            # the copy has the contents of the node, as in `_copy_tree`
+            node._metadata["content_cache"] = content_cache
         node._original_node = self
 
         self._metadata["folded_value"] = node
+
+    def _copy_tree(self) -> "VyperNode":
+        """
+        Copy this node and the nodes below it. The copies keep their original
+        node and share the cache of results which only depend on a node's
+        contents. `_expr_info` and everything else in `_metadata` are left behind.
+
+        Unlike `copy.deepcopy`, this does not follow the references of a
+        node to its parent and to its original node, which reach the whole
+        module.
+        """
+        fields = {}
+        for name in self.get_fields():
+            if not hasattr(self, name):
+                # e.g. a folded `Dict` has no `keys`
+                continue
+            value = getattr(self, name)
+            if isinstance(value, list):
+                value = [_copy_tree(i) for i in value]
+            else:
+                value = _copy_tree(value)
+            fields[name] = value
+
+        ret = type(self)(**fields)
+        ret._original_node = self._original_node
+        # a place for the results which only depend on the contents of a
+        # node. they hold for all of its copies (cf. `_TypeSynthesizer.visit`)
+        ret._metadata["content_cache"] = self._metadata.setdefault("content_cache", {})
+        return ret
 
     def get_original_node(self) -> "VyperNode":
         return self._original_node or self

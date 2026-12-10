@@ -95,7 +95,14 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
         k = "possible_types_from_node"
         if self.keep_wildcards:
             k = "possible_types_from_node_keep_wildcards"
-        if k not in node._metadata:
+        cache = node._metadata
+        if not isinstance(node, vy_ast.Tuple):
+            # the copies of a literal (e.g. one per use of a constant) have
+            # the same possible types, so they share one cache. this is not
+            # the case for a tuple: its type is built from the types its
+            # members are annotated with, which can differ between copies.
+            cache = node._metadata.get("content_cache", cache)
+        if k not in cache:
             # we don't pass `allow_type_exprs` to the `visit_...` nodes, as they shouldn't handle it
             possible_types = super().visit(node)
 
@@ -108,9 +115,9 @@ class _TypeSynthesizer(VyperNodeVisitorBase[list[VyperType]]):
 
                 possible_types.sort(key=fn, reverse=True)
 
-            node._metadata[k] = possible_types
+            cache[k] = possible_types
 
-        ret = node._metadata[k].copy()
+        ret = cache[k].copy()
 
         if not allow_type_exprs:
             for t in ret:
