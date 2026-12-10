@@ -17,6 +17,7 @@ from vyper.utils import OrderedSet
 if TYPE_CHECKING:
     from vyper.codegen_legacy.function_definitions.common import FrameInfo, InternalFuncIR
     from vyper.codegen_legacy.ir_node import IRnode
+    from vyper.semantics.types.module import ModuleT
     from vyper.venom.basicblock import IRVariable
 
 
@@ -95,6 +96,29 @@ class EntryPointInfo:
 def init_ir_info(func_t: ContractFunctionT):
     # initialize IRInfo on the function
     func_t._ir_info = _FuncIRInfo(func_t)
+
+
+class IDGenerator:
+    """
+    Assign unique IDs to functions.
+
+    A function may already have an ID when lowering starts: deploy lowering
+    runs after runtime lowering, and functions from builtin modules (e.g.
+    `math`) are cached and shared across compilations in the same process.
+    Keep existing IDs so labels and metadata stay stable, and hand out new
+    IDs above every existing one so they cannot collide.
+    """
+
+    def __init__(self, module_t: "ModuleT"):
+        ids = [fn_t._function_id for fn_t in module_t.reachable_functions]
+        self._id = max((fn_id for fn_id in ids if fn_id is not None), default=-1) + 1
+
+    def ensure_id(self, fn_t: ContractFunctionT) -> None:
+        if fn_t._function_id is None:
+            fn_t._function_id = self._id
+            self._id += 1
+        else:
+            self._id = max(self._id, fn_t._function_id + 1)
 
 
 # calculate globally reachable functions to see which
