@@ -293,6 +293,37 @@ def _get_variable_access(node: vy_ast.ExprNode) -> Optional[VarAccess]:
     return VarAccess(info.var_info, tuple(path))
 
 
+# get the variables a `for` loop iterates over. this is the same as
+# `_get_variable_access()`, except that a ternary evaluates to either of
+# its branches, so a loop over a ternary (or over a member of a ternary,
+# e.g. `(x if c else y)[0]`) iterates over (a member of) either branch.
+def _get_iter_variable_accesses(node: vy_ast.ExprNode) -> list[VarAccess]:
+    path: list[str | object] = []
+    base = node
+    while isinstance(base, (vy_ast.Subscript, vy_ast.Attribute)):
+        info = get_expr_info(base, allow_type_exprs=True)
+        if info.var_info is not None:
+            break
+        if isinstance(base, vy_ast.Subscript):
+            path.append(VarAccess.SUBSCRIPT_ACCESS)
+        if (attr := info.attr) is not None:
+            path.append(attr)
+        base = base.value
+
+    if not isinstance(base, vy_ast.IfExp):
+        var_access = _get_variable_access(node)
+        if var_access is None:
+            return []
+        return [var_access]
+
+    path.reverse()
+    ret = []
+    for branch in (base.body, base.orelse):
+        for access in _get_iter_variable_accesses(branch):
+            ret.append(VarAccess(access.variable, access.path + tuple(path)))
+    return ret
+
+
 # get the chain of modules, e.g.
 # mod1.mod2.x.y -> [ModuleInfo(mod1), ModuleInfo(mod2)]
 # CMC 2024-02-12 note that the Attribute/Subscript traversal in this and
@@ -524,16 +555,13 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
                 self.expr_visitor.visit(kwarg.default_value, kwarg.typ)
 
     @contextlib.contextmanager
-    def enter_for_loop(self, varaccess: Optional[VarAccess]):
-        if varaccess is None:
-            yield
-            return
-
-        self.loop_variables.append(varaccess)
+    def enter_for_loop(self, varaccesses: list[VarAccess]):
+        n = len(self.loop_variables)
+        self.loop_variables.extend(varaccesses)
         try:
             yield
         finally:
-            self.loop_variables.pop()
+            del self.loop_variables[n:]
 
     def visit_AnnAssign(self, node):
         name = node.get("target.id")
@@ -820,7 +848,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
 
         # get the root varinfo from iter_val in case we need to peer
         # through folded constants
-        return _get_variable_access(iter_val)
+        return _get_iter_variable_accesses(iter_val)
 
     # TODO: Implement a more standard "mutability of this expression" method and use it here
     def _check_for_loop_mutability(self, iter_node: vy_ast.VyperNode):
@@ -858,7 +886,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
                 node.target.annotation,
             )
 
-        iter_var = None
+        iter_var: list[VarAccess] = []
         if isinstance(node.iter, vy_ast.Call):
             self._analyse_range_iter(node.iter, target_type)
 

@@ -1,7 +1,7 @@
 import pytest
 
 from vyper import compile_code
-from vyper.exceptions import StateAccessViolation, TypeMismatch
+from vyper.exceptions import ImmutableViolation, StateAccessViolation, TypeMismatch
 
 good_list = [
     # basic test
@@ -205,3 +205,127 @@ x: uint256[2 if A else "bad"]
     """
     with pytest.raises(TypeMismatch):
         compile_code(code)
+
+
+# a loop over a ternary iterates over one of its branches, so neither
+# branch may be modified in the loop body (GH 5471)
+loop_over_ternary_modified = [
+    (
+        """
+a: uint256[2]
+
+@external
+def foo():
+    for x: uint256 in (self.a if True else self.a):
+        self.a[1] = 1
+    """,
+        "Cannot modify loop variable `a`",
+    ),
+    (
+        """
+a: uint256[2]
+b: uint256[2]
+
+@external
+def foo(c: bool):
+    for x: uint256 in (self.a if c else self.b):
+        self.b[0] = 1
+    """,
+        "Cannot modify loop variable `b`",
+    ),
+    (
+        """
+a: DynArray[uint256, 3]
+b: DynArray[uint256, 3]
+d: DynArray[uint256, 3]
+
+@external
+def foo(c: bool, e: bool):
+    for x: uint256 in (self.a if c else (self.b if e else self.d)):
+        self.d.append(1)
+    """,
+        "Cannot modify loop variable `d`",
+    ),
+    (
+        """
+@external
+def foo(c: bool):
+    a: uint256[2] = [1, 2]
+    b: uint256[2] = [3, 4]
+    for x: uint256 in (a if c else b):
+        b[0] = 1
+    """,
+        "Cannot modify loop variable `b`",
+    ),
+    (
+        """
+a: uint256[2][2]
+b: uint256[2][2]
+
+@external
+def foo(c: bool):
+    for x: uint256 in (self.a if c else self.b)[0]:
+        self.b[0][1] = 1
+    """,
+        "Cannot modify loop variable `b`",
+    ),
+    (
+        """
+struct S:
+    arr: uint256[2]
+    n: uint256
+
+s: S
+t: S
+
+@external
+def foo(c: bool):
+    for x: uint256 in (self.s if c else self.t).arr:
+        self.t.arr[1] = 1
+    """,
+        "Cannot modify loop variable `t`",
+    ),
+]
+
+
+@pytest.mark.parametrize("code,msg", loop_over_ternary_modified)
+def test_loop_over_ternary_modified(code, msg):
+    with pytest.raises(ImmutableViolation) as e:
+        compile_code(code)
+
+    assert e.value.message == msg
+
+
+def test_loop_over_ternary_not_modified():
+    code = """
+a: uint256[2]
+b: uint256[2]
+s: uint256
+
+@external
+def foo(c: bool):
+    for x: uint256 in (self.a if c else self.b):
+        self.s += x
+    for x: uint256 in (self.a if c else [1, 2]):
+        self.s += x
+    """
+    compile_code(code)
+
+
+def test_loop_over_ternary_member_other_member_modified():
+    # like `for x in self.s.arr: self.s.n += x`, only the iterated
+    # member is protected
+    code = """
+struct S:
+    arr: uint256[2]
+    n: uint256
+
+s: S
+t: S
+
+@external
+def foo(c: bool):
+    for x: uint256 in (self.s if c else self.t).arr:
+        self.t.n += x
+    """
+    compile_code(code)
