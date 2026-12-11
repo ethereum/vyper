@@ -1,7 +1,7 @@
 import operator
 from typing import List, Optional, Tuple, Union
 
-from vyper.codegen.ir_node import IRnode
+from vyper.codegen_legacy.ir_node import IRnode
 from vyper.compiler.settings import get_global_settings
 from vyper.evm.opcodes import version_check
 from vyper.exceptions import CompilerPanic, StaticAssertionException
@@ -497,7 +497,7 @@ def _optimize(node: IRnode, parent: Optional[IRnode]) -> Tuple[bool, IRnode]:
         if res is not None:
             changed = True
             should_check_symbols = True
-            value, argz, annotation = res  # type: ignore
+            value, argz, annotation = res
             return finalize(value, argz)
 
     ###

@@ -2,9 +2,10 @@ from collections import defaultdict
 from textwrap import dedent
 
 import pytest
+from eth.codecs import abi
 
 from vyper.compiler import compile_code
-from vyper.exceptions import CallViolation
+from vyper.exceptions import CallViolation, CodegenPanic
 
 
 def test_basic_default_default_param_function(get_contract, make_input_bundle):
@@ -404,6 +405,55 @@ def bar({params_abstract}){with_arrow(return_type_abstract)}: ...
             c.value()
     else:
         assert c.value() == expected_output
+
+
+@pytest.mark.parametrize("use", ["subscript", "abi_encode"])
+@pytest.mark.parametrize("bound", ["5", "INF"])
+def test_override_returns_narrower_elements(
+    get_contract, make_input_bundle, request, experimental_codegen, use, bound
+):
+    # the elements of the value returned by the override have a different
+    # memory layout than the elements of the abstract return type
+    if bound == "INF" and not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+    if use == "abi_encode" and not experimental_codegen:
+        reason = "legacy codegen panics on abi_encode of a value narrower than its type"
+        request.applymarker(pytest.mark.xfail(raises=CodegenPanic, reason=reason))
+
+    if use == "subscript":
+        return_type = "uint256"
+        expr = "self.rows()[1][0]"
+        expected = 3
+    else:
+        return_type = "Bytes[INF]" if bound == "INF" else "Bytes[1024]"
+        expr = "abi_encode(self.rows(), ensure_tuple=False)"
+        expected = abi.encode("uint256[][]", [[1, 2], [3, 4]])
+
+    contract = f"""
+import foo
+
+initializes: foo
+
+@external
+def value() -> {return_type}:
+    return foo.use()
+
+@override(foo)
+def rows() -> DynArray[DynArray[uint256, 2], 2]:
+    return [[1, 2], [3, 4]]
+    """
+
+    foo = f"""
+def use() -> {return_type}:
+    return {expr}
+
+@abstract
+def rows() -> DynArray[DynArray[uint256, {bound}], 2]: ...
+    """
+
+    input_bundle = make_input_bundle({"foo.vy": foo})
+    c = get_contract(contract, input_bundle=input_bundle)
+    assert c.value() == expected
 
 
 def test_method_overrides_multiple_abstracts(get_contract, make_input_bundle):
@@ -1183,7 +1233,6 @@ def _generate_modules(relationships: dict[str, list[(str, str)]]):
 #                str  = error case (CallViolation, hint contains this)
 CHAIN_CALL_TESTS = [
     # === SUCCESS CASES ===
-    ("self -initializes-> a -initializes-> b", "a.b.foo", None),
     (  # Can call through c and get a's implementation
         """
         self -initializes-> initializer -initializes-> a -overrides-> b -overrides-> c

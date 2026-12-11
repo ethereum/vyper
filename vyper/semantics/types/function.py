@@ -28,21 +28,26 @@ from vyper.semantics.analysis.base import (
     VarOffset,
 )
 from vyper.semantics.analysis.utils import (
-    check_modifiability,
     get_exact_type_from_node,
+    get_modifiability,
     uses_state,
     validate_expected_type,
 )
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types.base import KwargSettings, VyperType
 from vyper.semantics.types.bytestrings import BytesT
+from vyper.semantics.types.infinity import is_runtime_sizable_return_type, is_runtime_sizable_type
 from vyper.semantics.types.primitives import BoolT
 from vyper.semantics.types.shortcuts import UINT256_T
 from vyper.semantics.types.subscriptable import TupleT
-from vyper.semantics.types.user import EventT
+from vyper.semantics.types.user import ErrorT, EventT
 from vyper.semantics.types.utils import type_from_abi, type_from_annotation
 from vyper.utils import OrderedSet, keccak256
 from vyper.warnings import Deprecation, vyper_warn
+
+# TODO: Forbid `self`/`Self`/... everywhere, would be a breaking change
+RESERVED_PARAM_NAMES = ("self",)
+KWARG_PARAM_NAMES = ("gas", "value", "skip_contract_check", "default_return_value")
 
 
 @dataclass
@@ -94,6 +99,9 @@ class ContractFunctionT(VyperType):
     typeclass = "contract_function"
 
     _is_callable = True
+
+    # the return value is only known at runtime
+    _modifiability = Modifiability.MODIFIABLE
 
     def __init__(
         self,
@@ -158,6 +166,9 @@ class ContractFunctionT(VyperType):
 
         # events emitted by this function (populated during analysis)
         self._emitted_events: OrderedSet[EventT] = OrderedSet()
+
+        # errors raised by this function (populated during analysis)
+        self._raised_errors: OrderedSet[ErrorT] = OrderedSet()
 
         # to be populated during codegen
         self._ir_info: Any = None
@@ -231,6 +242,12 @@ class ContractFunctionT(VyperType):
     def mark_emitted_event(self, event: EventT):
         self._emitted_events.add(event)
 
+    def get_raised_errors(self):
+        return self._raised_errors
+
+    def mark_raised_error(self, error: ErrorT):
+        self._raised_errors.add(error)
+
     def mark_variable_writes(self, var_infos):
         self._variable_writes.update(var_infos)
 
@@ -284,13 +301,14 @@ class ContractFunctionT(VyperType):
         ContractFunctionT object.
         """
         positional_args = []
-        for item in abi["inputs"]:
+        for item in abi.get("inputs", []):
             positional_args.append(PositionalArg(item["name"], type_from_abi(item)))
         return_type = None
-        if len(abi["outputs"]) == 1:
-            return_type = type_from_abi(abi["outputs"][0])
-        elif len(abi["outputs"]) > 1:
-            return_type = TupleT(tuple(type_from_abi(i) for i in abi["outputs"]))
+        outputs = abi.get("outputs", [])
+        if len(outputs) == 1:
+            return_type = type_from_abi(outputs[0])
+        elif len(outputs) > 1:
+            return_type = TupleT(tuple(type_from_abi(i) for i in outputs))
         return cls(
             abi["name"],
             positional_args,
@@ -346,7 +364,9 @@ class ContractFunctionT(VyperType):
                 "Default functions cannot appear in interfaces", funcdef
             )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_interface=True)
+        positional_args, keyword_args = _parse_args(
+            funcdef, FunctionVisibility.EXTERNAL, is_interface=True
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -421,7 +441,9 @@ class ContractFunctionT(VyperType):
                 "Default functions cannot appear in interfaces", funcdef
             )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_interface=True)
+        positional_args, keyword_args = _parse_args(
+            funcdef, FunctionVisibility.EXTERNAL, is_interface=True
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -479,7 +501,9 @@ class ContractFunctionT(VyperType):
                     *decorators.override_nodes,
                 )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_abstract=is_abstract)
+        positional_args, keyword_args = _parse_args(
+            funcdef, function_visibility, is_abstract=is_abstract
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -648,19 +672,24 @@ class ContractFunctionT(VyperType):
 
         assert self.visibility == other.visibility
 
-        arguments, return_type = self._iface_sig
-        other_arguments, other_return_type = other._iface_sig
+        arguments, return_t = self._iface_sig
+        other_arguments, other_return_t = other._iface_sig
 
-        # Contravariant
         if len(arguments) != len(other_arguments):
             return False
         for atyp, btyp in zip(arguments, other_arguments):
+            # argument checking is contravariant
             if not btyp.is_subtype_of(atyp):
                 return False
 
-        # Covariant
-        if return_type and not return_type.is_subtype_of(other_return_type):  # type: ignore
+        if (return_t is None) != (other_return_t is None):
             return False
+
+        # return type checking is covariant
+        if return_t is not None:
+            assert other_return_t is not None  # help mypy
+            if not return_t.is_subtype_of(other_return_t):
+                return False
 
         return self.mutability == other.mutability
 
@@ -841,7 +870,7 @@ class ContractFunctionT(VyperType):
 
     # calculate the abi signature for a given set of kwargs
     def abi_signature_for_kwargs(self, kwargs: list[KeywordArg]) -> str:
-        args = self.positional_args + kwargs  # type: ignore
+        args = self.positional_args + kwargs
         return self.name + "(" + ",".join([arg.typ.abi_type.selector_name() for arg in args]) + ")"
 
 
@@ -860,7 +889,13 @@ def _parse_return_type(funcdef: vy_ast.FunctionDef) -> Optional[VyperType]:
     if funcdef.returns is None:
         return None
     # note: consider, for cleanliness, adding DataLocation.RETURN_VALUE
-    return type_from_annotation(funcdef.returns, DataLocation.MEMORY)
+    ret = type_from_annotation(funcdef.returns, DataLocation.MEMORY)
+    if not is_runtime_sizable_return_type(ret):
+        raise StructureException(
+            "Function returns cannot contain unbounded sequence types inside aggregate types",
+            funcdef.returns,
+        )
+    return ret
 
 
 @dataclass
@@ -1058,7 +1093,10 @@ def _parse_decorators(funcdef: vy_ast.FunctionDef) -> _ParsedDecorators:
 
 
 def _parse_args(
-    funcdef: vy_ast.FunctionDef, is_interface: bool = False, is_abstract: bool = False
+    funcdef: vy_ast.FunctionDef,
+    visibility: FunctionVisibility,
+    is_interface: bool = False,
+    is_abstract: bool = False,
 ) -> tuple[list[PositionalArg], list[KeywordArg]]:
     argnames = set()  # for checking uniqueness
     n_total_args = len(funcdef.args.args)
@@ -1067,19 +1105,27 @@ def _parse_args(
     positional_args = []
     keyword_args = []
 
+    # internal function args live in memory, everything else comes from calldata
+    if visibility == FunctionVisibility.INTERNAL:
+        location = DataLocation.MEMORY
+    else:
+        location = DataLocation.CALLDATA
+
     for i, arg in enumerate(funcdef.args.args):
         argname = arg.arg
-        if argname in ("gas", "value", "skip_contract_check", "default_return_value"):
-            raise ArgumentException(
-                f"Cannot use '{argname}' as a variable name in a function input", arg
-            )
+        if argname in RESERVED_PARAM_NAMES or argname in KWARG_PARAM_NAMES:
+            raise ArgumentException(f"Cannot use '{argname}' as a parameter name", arg)
         if argname in argnames:
-            raise ArgumentException(f"Function contains multiple inputs named {argname}", arg)
+            raise ArgumentException(f"Function contains multiple parameters named {argname}", arg)
 
         if arg.annotation is None:
-            raise ArgumentException(f"Function argument '{argname}' is missing a type", arg)
+            raise ArgumentException(f"Function parameter '{argname}' is missing a type", arg)
 
-        type_ = type_from_annotation(arg.annotation, DataLocation.CALLDATA)
+        type_ = type_from_annotation(arg.annotation, location)
+        if not is_runtime_sizable_type(type_):
+            msg = "Function parameters cannot contain unbounded sequence types"
+            msg += " inside aggregate types"
+            raise StructureException(msg, arg.annotation)
 
         if i < n_positional_args:
             positional_args.append(PositionalArg(argname, type_, ast_source=arg))
@@ -1102,8 +1148,8 @@ def _parse_args(
                     value,
                 )
 
-            if not check_modifiability(value, Modifiability.RUNTIME_CONSTANT):
-                raise StateAccessViolation("Value must be literal or environment variable", value)
+            if get_modifiability(value) > Modifiability.RUNTIME_CONSTANT:
+                raise StateAccessViolation("Value must be immutable or constant", value)
 
             if not isinstance(value, vy_ast.Ellipsis):
                 validate_expected_type(value, type_)
@@ -1131,6 +1177,9 @@ class MemberFunctionT(VyperType):
 
     typeclass = "member_function"
     _is_callable = True
+
+    # the return value is only known at runtime
+    _modifiability = Modifiability.MODIFIABLE
 
     # keep LGTM linter happy
     def __eq__(self, other):
