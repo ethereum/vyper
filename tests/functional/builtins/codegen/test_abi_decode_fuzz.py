@@ -6,7 +6,10 @@ import pytest
 from eth.codecs import abi
 
 from tests.evm_backends.base_env import EvmError
-from vyper.codegen.core import calculate_type_for_external_return, needs_external_call_wrap
+from vyper.codegen_shared.abi_utils import (
+    calculate_type_for_external_return,
+    needs_external_call_wrap,
+)
 from vyper.semantics.types import (
     AddressT,
     BoolT,
@@ -409,7 +412,6 @@ def run3(xs: Bytes[{buffer_bound}], copier: Foo) -> {type_str}:
             hp.assume(False)
     # print(code)
     hp.note(code)
-    c = get_contract(code)
 
     @hp.given(data=payload_from(wrapped_type))
     @hp.settings(max_examples=100, **_settings)

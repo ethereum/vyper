@@ -66,7 +66,7 @@ from vyper.semantics.types.infinity import (
     type_contains_unbounded_sequence,
 )
 from vyper.semantics.types.module import ModuleT
-from vyper.semantics.types.utils import type_from_annotation
+from vyper.semantics.types.utils import check_size_expr, type_from_annotation
 from vyper.utils import OrderedSet
 
 
@@ -460,7 +460,7 @@ def _is_supported_constant_type(typ: VyperType) -> bool:
     return is_unbounded_sequence_type(typ)
 
 
-class ModuleAnalyzer(VyperNodeVisitorBase):
+class ModuleAnalyzer(VyperNodeVisitorBase[None]):
     scope_name = "module"
 
     def __init__(self, module_node: vy_ast.Module, namespace: Namespace) -> None:
@@ -486,6 +486,10 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
 
         self._to_visit = self.ast.body.copy()
 
+        # size expressions in types which name constants that are not in
+        # the namespace yet; filled in by `get_index_value`
+        self.ast._metadata["deferred_size_exprs"] = []
+
         # handle imports
         self._visit_nodes_linear((vy_ast.Import, vy_ast.ImportFrom))
 
@@ -510,6 +514,10 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
         # run before exports for exception handling priority
         self._visit_nodes_looping((vy_ast.VariableDecl, vy_ast.FunctionDef))
 
+        # all module-level constants are in the namespace now
+        for size_expr in self.ast._metadata.pop("deferred_size_exprs"):
+            check_size_expr(size_expr)
+
         # mutates _exposed_functions
         self._visit_nodes_linear(vy_ast.ExportsDecl)
 
@@ -522,12 +530,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
             self.visit(n)
 
         # attach namespace to the module for downstream use.
-        _ns = Namespace()
-        # note that we don't just copy the namespace because
-        # there are constructor issues.
-        _ns.update({k: self.namespace[k] for k in self.namespace._scopes[-1]})
-        _ns._scopes = self.namespace._scopes.copy()
-        self.ast._metadata["namespace"] = _ns
+        self.ast._metadata["namespace"] = self.namespace.copy()
 
     def _visit_nodes_linear(self, node_type):
         for node in self._to_visit.copy():
@@ -712,9 +715,9 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
         # CMC 2024-04-13 TODO: reduce nesting in this function
 
         for export_ann in export_annotations:
-            # set is_callable=True to give better error messages for imported
+            # set allow_type_exprs=True to give better error messages for imported
             # types, e.g. exports: some_module.MyEvent
-            info = get_expr_info(export_ann, is_callable=True)
+            info = get_expr_info(export_ann, allow_type_exprs=True)
 
             if info.var_info is not None:
                 decl = info.var_info.decl_node
@@ -960,7 +963,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
 
             import_info._typ = module_info
 
-            self.namespace[import_info.alias] = module_info
+            self.namespace.set_import(import_info.alias, module_info, import_info.decl_node)
 
     def _load_import(self, import_info: ImportInfo) -> ModuleInfo | InterfaceT:
         path = import_info.compiler_input.path
@@ -968,7 +971,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
             module_ast = import_info.parsed
             with override_global_namespace(Namespace()):
                 module_t = _compute_module_type_r(module_ast)
-                return ModuleInfo(module_t, import_info.alias)
+                return ModuleInfo(module_t, import_info.decl_node)
 
         if path.suffix == ".vyi":
             module_ast = import_info.parsed

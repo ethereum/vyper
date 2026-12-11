@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, TypeGuard, Union
 
 from vyper import ast as vy_ast
 from vyper.abi_types import ABIType
@@ -179,10 +179,32 @@ class VyperType:
         return self.is_valid_element_type
 
     @property
+    def _as_event_index(self):
+        return self._as_hashmap_key
+
+    @property
     def has_wildcard(self):
         return False
 
     def resolve_wildcard(self):
+        return self
+
+    def merge_wildcards(self, other: "VyperType", keep_wildcards: bool) -> "VyperType":
+        """
+        Return this type, with the lengths merged where one of the two types
+        has a wildcard and the other has not: to the wildcard if
+        `keep_wildcards`, to the other length if not. `other` must be a
+        subtype of this type.
+        """
+        if isinstance(other, BottomT):
+            # the element type of an empty list
+            return self
+        return self._merge_wildcards(other, keep_wildcards)
+
+    def _merge_wildcards(self, other: "VyperType", keep_wildcards: bool) -> "VyperType":
+        assert not self.has_wildcard
+        assert not other.has_wildcard
+
         return self
 
     @property
@@ -580,5 +602,5 @@ class TYPE_T(VyperType):
         raise UnknownAttribute("Value is not attributable", node)
 
 
-def is_type_t(x: VyperType, t: type) -> bool:
+def is_type_t(x: VyperType, t: type) -> TypeGuard[TYPE_T]:
     return isinstance(x, TYPE_T) and isinstance(x.typedef, t)

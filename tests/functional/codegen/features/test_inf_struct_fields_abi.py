@@ -832,6 +832,32 @@ def test_dynarray_of_structs_offset_word_near_the_top(env, array_ingress, tx_fai
         _check_array_ingress(env, array_ingress[bound], tx_failed, path, payload, expected)
 
 
+def test_bounded_member_offset_wrapping_in_calldata(env, get_contract, tx_failed):
+    # a calldata argument whose type contains an INF sequence is decoded
+    # against calldatasize(), so a bounded member whose pointer lands just
+    # below 2**256 (the end of its length word wraps) reverts, like the INF
+    # member's would
+    code = """
+struct S:
+    a: String[INF]
+    b: String[32]
+
+@external
+def f(s: S) -> String[32]:
+    return s.b
+    """
+    c = get_contract(code)
+    selector = method_id("f((string,string))")
+    # `s` starts after the selector and its head word, at calldata offset 36
+    s = word(64) + word(96) + word(0) + word(1) + b"x".ljust(32, b"\0")
+    ret = env.message_call(c.address, data=selector + word(32) + s)
+    assert abi_decode("(string)", ret) == ("x",)
+
+    wrapping = word(64) + word(2**256 - 32 - 36) + word(0)
+    with tx_failed():
+        env.message_call(c.address, data=selector + word(32) + wrapping)
+
+
 @pytest.mark.parametrize("bound", _ARRAY_BOUNDS)
 @pytest.mark.parametrize("path", ["abi_decode", "returndata"])
 def test_decoded_dynarray_element_copy_then_mutate(env, get_contract, bound, path):

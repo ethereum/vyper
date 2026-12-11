@@ -34,7 +34,7 @@ hashfile = os.path.relpath(hash_file_rel_path)
 try:
     commithash = subprocess.check_output("git rev-parse --short HEAD".split())
     commithash_str = commithash.decode("utf-8").strip()
-    with open(hashfile, "w") as fh:
+    with open(hashfile, "w", encoding="utf-8") as fh:
         fh.write(commithash_str)
 except subprocess.CalledProcessError:
     pass

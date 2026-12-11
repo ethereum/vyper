@@ -9,7 +9,7 @@ This module is the single source of truth for these decisions.
 
 from __future__ import annotations
 
-from vyper.codegen.core import is_tuple_like
+from vyper.codegen_shared.abi_utils import is_tuple_like
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types import (
     VyperType,
@@ -60,7 +60,9 @@ def uses_packed_return(typ: VyperType | None) -> bool:
     if is_pointer_cell_struct_type(typ):
         return True
     if isinstance(typ, DArrayT):
-        return is_pointer_cell_struct_type(typ.value_type)
+        # a pointer-cell struct element, or an unbounded element, which is
+        # itself a pointer cell
+        return type_contains_unbounded_sequence(typ.value_type)
     return False
 
 
