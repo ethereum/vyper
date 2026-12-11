@@ -2,6 +2,7 @@ import pytest
 
 from vyper import compile_code
 from vyper.compiler.settings import Settings
+from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import (
     ArrayIndexException,
     ImmutableViolation,
@@ -585,10 +586,8 @@ def test_index_overlap_compiles(get_contract, code, expected):
     assert get_contract(code).foo() == expected
 
 
-# both pipelines are pinned explicitly, since the venom CI entries all run a
-# post-cancun evm version
 @pytest.mark.parametrize("experimental", [True, False])
-def test_index_identity_copy_compiles_pre_cancun(get_contract, experimental):
+def test_index_identity_copy_compiles_pre_cancun(get_contract, experimental, evm_version):
     # before cancun, legacy copies `x` with the identity precompile, a static
     # call in the index
     code = """
@@ -599,7 +598,8 @@ def foo(x: Bytes[64]) -> uint256:
     self.d = [10, 20, 30, 40]
     return self.d[len(concat(x, x)) % 4]
     """
-    settings = Settings(evm_version="shanghai", experimental_codegen=experimental)
+    target_fork = min(evm_version, "shanghai", key=EVM_VERSIONS.__getitem__)
+    settings = Settings(evm_version=target_fork, experimental_codegen=experimental)
     assert get_contract(code, compiler_settings=settings).foo(b"abc") == 30
 
 
