@@ -187,7 +187,7 @@ class SetfmpArityError(OpcodeArityError):
 
 
 class InitialFmpArityError(OpcodeArityError):
-    message: str = "initial_fmp must have exactly 0 operands and 1 output"
+    message: str = "initial_fmp must have exactly 1 literal operand and 1 output"
 
 
 # fixed-arity opcodes: opcode -> (expected operand count, expected output
@@ -197,7 +197,7 @@ _FIXED_ARITY: dict[str, tuple[int, int, type[OpcodeArityError]]] = {
     "dalloca": (1, 1, DallocaArityError),
     "getfmp": (0, 1, GetfmpArityError),
     "setfmp": (1, 0, SetfmpArityError),
-    "initial_fmp": (0, 1, InitialFmpArityError),
+    "initial_fmp": (1, 1, InitialFmpArityError),
 }
 
 
@@ -205,6 +205,27 @@ def _check_fixed_arity(caller: IRFunction, inst: IRInstruction, errors: list[Ven
     expected_operands, expected_outputs, err_cls = _FIXED_ARITY[inst.opcode]
     if len(inst.operands) != expected_operands or inst.num_outputs != expected_outputs:
         errors.append(err_cls(caller, inst))
+
+
+class LogArityError(OpcodeArityError):
+    message: str = (
+        "log must have a literal topic count in 0..4 followed by exactly "
+        "that many topics, a size and an offset, and no output"
+    )
+
+
+def _check_log_arity(caller: IRFunction, inst: IRInstruction, errors: list[VenomError]) -> None:
+    # internal operand order is [topic_count, topic_n-1, ..., topic0, size, offset].
+    # the assembler trusts topic_count to pick LOG0..LOG4, so a mismatch
+    # would emit a LOGn that consumes the wrong number of stack items.
+    topic_count = inst.operands[0] if len(inst.operands) > 0 else None
+    if (
+        not isinstance(topic_count, IRLiteral)
+        or not 0 <= topic_count.value <= 4
+        or len(inst.operands) != topic_count.value + 3
+        or inst.num_outputs != 0
+    ):
+        errors.append(LogArityError(caller, inst))
 
 
 class DretShapeError(VenomError):
@@ -371,7 +392,7 @@ def find_semantic_errors_fn(fn: IRFunction) -> list[VenomError]:
     if len(errors) > 0:
         return errors
 
-    ac = IRAnalysesCache(fn)
+    ac = IRAnalysesCache(fn, isolated=True)
     var_def: VarDefinition = ac.request_analysis(VarDefinition)
     for bb in fn.get_basic_blocks():
         e = _handle_var_definition(fn, bb, var_def)
@@ -687,6 +708,12 @@ def find_calling_convention_errors(context: IRContext) -> list[VenomError]:
                     # malformed initial_fmp reports its arity error rather
                     # than MultiOutputNotAllowed
                     _check_fixed_arity(caller, inst, errors)
+                    # a wrong operand or output count is already reported
+                    if len(inst.operands) != 1 or got_num != 1:
+                        continue
+                    if not isinstance(inst.operands[0], IRLiteral):
+                        # the static memory bound is an assembler immediate
+                        errors.append(InitialFmpArityError(caller, inst))
                     continue
 
                 # Disallow multi-output except on invoke and bump. dalloca
@@ -698,6 +725,9 @@ def find_calling_convention_errors(context: IRContext) -> list[VenomError]:
                     continue
                 if inst.opcode in _FIXED_ARITY:
                     _check_fixed_arity(caller, inst, errors)
+                    continue
+                if inst.opcode == "log":
+                    _check_log_arity(caller, inst, errors)
                     continue
                 if inst.opcode == "memtop":
                     errors.append(
@@ -889,7 +919,7 @@ def _find_fmp_rootedness_errors(fn: IRFunction) -> list[VenomError]:
             if inst.opcode == "initial_fmp" and inst.num_outputs == 1:
                 roots.add(inst.output)
 
-    dfg = IRAnalysesCache(fn).request_analysis(DFGAnalysis)
+    dfg = IRAnalysesCache(fn, isolated=True).request_analysis(DFGAnalysis)
     for inst, operand in checks:
         if not _is_fmp_rooted(operand, roots, dfg):
             what = "bump base" if inst.opcode == "bump" else "hidden invoke operand"

@@ -12,6 +12,7 @@ from vyper.exceptions import (
     ExceptionList,
     FunctionDeclarationException,
     ImmutableViolation,
+    InvalidOperation,
     InvalidType,
     IteratorException,
     NonPayableViolation,
@@ -19,6 +20,7 @@ from vyper.exceptions import (
     StructureException,
     TypeCheckFailure,
     TypeMismatch,
+    UnimplementedException,
     VariableDeclarationException,
     VyperException,
 )
@@ -33,7 +35,6 @@ from vyper.semantics.analysis.base import (
 )
 from vyper.semantics.analysis.common import VyperNodeVisitorBase
 from vyper.semantics.analysis.utils import (
-    empty_list_candidate_types,
     get_common_types,
     get_exact_type_from_node,
     get_expr_info,
@@ -50,6 +51,7 @@ from vyper.semantics.types import (
     AddressT,
     BoolT,
     BottomT,
+    BytesT,
     DArrayT,
     ErrorT,
     EventT,
@@ -72,36 +74,81 @@ from vyper.semantics.types.function import (
     is_ellipsis_body,
 )
 from vyper.semantics.types.infinity import (
-    type_contains_nested_unbounded_sequence,
-    type_contains_unbounded_sequence,
-    type_contains_unsupported_unbounded_sequence,
+    INF,
+    WILDCARD,
+    Inf,
+    LengthUpperBound,
+    is_runtime_sizable_return_type,
+    is_runtime_sizable_type,
+    is_unbounded_sequence_type,
 )
 from vyper.semantics.types.utils import type_from_annotation
 
 
-def _expr_contains_unbounded_sequence(node: vy_ast.VyperNode, typ: VyperType) -> bool:
-    # walk literals alongside the expected type. a literal whose shape does
-    # not match `typ` is rejected later, when it is visited
-    if isinstance(node, vy_ast.Tuple) and isinstance(typ, TupleT):
-        return any(
-            _expr_contains_unbounded_sequence(item, item_typ)
-            for item, item_typ in zip(node.elements, typ.member_types)
-        )
-    if isinstance(node, vy_ast.List) and isinstance(typ, (SArrayT, DArrayT)):
-        return any(
-            _expr_contains_unbounded_sequence(item, typ.value_type) for item in node.elements
-        )
+def _modifies_unbounded_member_through_subscript(target: vy_ast.ExprNode) -> bool:
+    """Return True if the lvalue `target` writes a struct's INF member of an
+    array element.
 
-    try:
-        actual_typ = get_exact_type_from_node(node)
-    except VyperException:
+    The member holds a pointer to its payload. Array elements are written
+    only by whole-struct copies, which is what lets an array of such structs
+    be copied flat (see `VenomCodegenContext.zero_pointer_cell_capacities`);
+    a write through an element's member would break that.
+    """
+    node: vy_ast.VyperNode = target
+    while isinstance(node, (vy_ast.Attribute, vy_ast.Subscript)):
+        if isinstance(node, vy_ast.Attribute):
+            # an INF-typed attribute of something that is not a struct is a
+            # module-level variable, not a struct member
+            if isinstance(get_expr_info(node.value).typ, StructT) and is_unbounded_sequence_type(
+                get_expr_info(node).typ
+            ):
+                return _reaches_through_subscript(node.value)
+        node = node.value
+
+    return False
+
+
+def _is_unbounded_element_subscript(node: vy_ast.VyperNode) -> bool:
+    """Return True if `node` is `xs[i]` where `xs` is a DynArray of unbounded sequences."""
+    if not isinstance(node, vy_ast.Subscript):
         return False
+    base_t = get_expr_info(node.value).typ
+    return isinstance(base_t, DArrayT) and is_unbounded_sequence_type(base_t.value_type)
 
-    if typ.has_wildcard:
-        # resolve a wildcard call return against the element's expected
-        # type, the same way `ExprVisitor.visit_Call` does for arguments
-        actual_typ = actual_typ.resolve_wildcard()
-    return type_contains_unbounded_sequence(actual_typ)
+
+def _modifies_unbounded_element_in_place(target: vy_ast.ExprNode) -> bool:
+    """Return True if the lvalue `target` writes inside an element of a DynArray
+    whose elements are unbounded sequences (`xs[i][j] = v`), as opposed to
+    replacing the element (`xs[i] = v`).
+
+    The element is a pointer cell. Replacing it rebinds the cell to a fresh
+    payload, so the payloads themselves are never written and arrays of
+    unbounded elements can be copied flat and share them; a write inside an
+    element would be visible through every such copy.
+    """
+    if not isinstance(target, (vy_ast.Attribute, vy_ast.Subscript)):
+        return False
+    return _reaches_unbounded_element(target.value)
+
+
+def _reaches_unbounded_element(node: vy_ast.VyperNode) -> bool:
+    """Return True if `node` is an element of a DynArray of unbounded sequences,
+    or anything inside one."""
+    while isinstance(node, (vy_ast.Attribute, vy_ast.Subscript)):
+        if _is_unbounded_element_subscript(node):
+            return True
+        node = node.value
+
+    return False
+
+
+def _reaches_through_subscript(node: vy_ast.VyperNode) -> bool:
+    while isinstance(node, (vy_ast.Attribute, vy_ast.Subscript)):
+        if isinstance(node, vy_ast.Subscript):
+            return True
+        node = node.value
+
+    return False
 
 
 def analyze_functions(vy_module: vy_ast.Module) -> None:
@@ -199,8 +246,8 @@ def _validate_pure_access(node: vy_ast.Attribute | vy_ast.Name, typ: VyperType) 
                 "not allowed to query environment variables in pure functions"
             )
         # allow type exprs in the value node, e.g. MyFlag.A
-        parent_info = get_expr_info(node.value, is_callable=True)
-        if isinstance(parent_info.typ, AddressT) and node.attr in AddressT._type_members:
+        parent_info = get_expr_info(node.value, allow_type_exprs=True)
+        if isinstance(parent_info.typ, AddressT) and node.attr in AddressT._builtin_members:
             raise StateAccessViolation("not allowed to query address members in pure functions")
 
     if (varinfo := info.var_info) is None:
@@ -218,9 +265,9 @@ def _validate_pure_access(node: vy_ast.Attribute | vy_ast.Name, typ: VyperType) 
 
 
 # analyse the variable access for the attribute chain for a node
-# e.x. `x` will return varinfo for `x`
-# `module.foo` will return VarAccess for `module.foo`
-# `self.my_struct.x.y` will return VarAccess for `self.my_struct.x.y`
+# e.x. `x` will return `VarAccess(<x>, ())`
+# `module.foo` will return `VarAccess(<module.foo>, ())`
+# `self.my_struct.x.y` will return `VarAccess(<self.my_struct>, ('x', 'y'))`
 def _get_variable_access(node: vy_ast.ExprNode) -> Optional[VarAccess]:
     path: list[str | object] = []
     info = get_expr_info(node)
@@ -238,13 +285,9 @@ def _get_variable_access(node: vy_ast.ExprNode) -> Optional[VarAccess]:
         if (attr := info.attr) is not None:
             path.append(attr)
 
-        assert isinstance(node, (vy_ast.Subscript, vy_ast.Attribute))  # help mypy
         node = node.value
-        info = get_expr_info(node)
+        info = get_expr_info(node, allow_type_exprs=True)
 
-    # ignore `self.` as it interferes with VarAccess comparison across modules
-    if len(path) > 0 and path[-1] == "self":
-        path.pop()
     path.reverse()
 
     return VarAccess(info.var_info, tuple(path))
@@ -257,7 +300,7 @@ def _get_variable_access(node: vy_ast.ExprNode) -> Optional[VarAccess]:
 # be refactored into data on ExprInfo.
 def _get_module_chain(node: vy_ast.ExprNode) -> list[ModuleInfo]:
     ret: list[ModuleInfo] = []
-    info = get_expr_info(node)
+    info = get_expr_info(node, allow_type_exprs=True)
 
     while True:
         if info.module_info is not None:
@@ -267,7 +310,7 @@ def _get_module_chain(node: vy_ast.ExprNode) -> list[ModuleInfo]:
             break
 
         node = node.value
-        info = get_expr_info(node)
+        info = get_expr_info(node, allow_type_exprs=True)
 
     ret.reverse()
     return ret
@@ -412,8 +455,7 @@ def check_module_uses_for_abstract(
     return root_module_info
 
 
-class FunctionAnalyzer(VyperNodeVisitorBase):
-    ignored_types = (vy_ast.Pass,)
+class FunctionAnalyzer(VyperNodeVisitorBase[None]):
     scope_name = "function"
 
     def __init__(self, fn_node: vy_ast.FunctionDef, namespace: dict) -> None:
@@ -504,7 +546,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
             )
 
         typ = type_from_annotation(node.annotation, DataLocation.MEMORY)
-        if type_contains_nested_unbounded_sequence(typ):
+        if not is_runtime_sizable_type(typ):
             raise StructureException(
                 "Memory variables cannot contain unbounded sequence types inside aggregate types",
                 node.annotation,
@@ -522,9 +564,10 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
             return
 
         if isinstance(msg_node, vy_ast.Call):
-            call_type = get_exact_type_from_node(msg_node.func)
+            call_type = get_exact_type_from_node(msg_node.func, allow_type_exprs=True)
             if is_type_t(call_type, ErrorT):
                 self.expr_visitor.visit(msg_node, call_type.typedef)
+                self._check_revert_reason_mutability(msg_node)
                 self.func.mark_raised_error(call_type.typedef)
                 return
 
@@ -539,7 +582,25 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         except TypeMismatch as e:
             raise InvalidType("revert reason must fit within String[1024]") from e
         self.expr_visitor.visit(msg_node, get_exact_type_from_node(msg_node))
+        self._check_revert_reason_mutability(msg_node)
         # CMC 2023-10-19 nice to have: tag UNREACHABLE nodes with a special type
+
+    def _check_revert_reason_mutability(self, msg_node: vy_ast.VyperNode) -> None:
+        "Checks a revert reason does not modify state; codegen evaluates it in a constant context"
+        for call_node in msg_node.get_descendants(vy_ast.Call, include_self=True):
+            func_type = call_node.func._metadata["type"]
+            modifies_state = False
+            if isinstance(func_type, ContractFunctionT):
+                modifies_state = func_type.is_modifying
+            elif isinstance(func_type, MemberFunctionT) and func_type.is_modifying:
+                # e.g. `self.x.pop()`. the same call on a memory variable
+                # does not touch state, so it stays allowed.
+                location = get_expr_info(call_node.func.value).location
+                modifies_state = location in (DataLocation.STORAGE, DataLocation.TRANSIENT)
+
+            if modifies_state:
+                msg = "May not call state modifying function within a revert reason."
+                raise StateAccessViolation(msg, call_node)
 
     def visit_Assert(self, node):
         if node.msg:
@@ -551,6 +612,16 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
     def _assign_helper(self, node):
         if isinstance(node.value, vy_ast.Tuple):
             raise StructureException("Right-hand side of assignment cannot be a tuple", node.value)
+
+        # neither codegen pipeline supports unpacking into nested targets,
+        # e.g. `a, (b, c) = ...`
+        if isinstance(node.target, vy_ast.Tuple):
+            for item in node.target.elements:
+                if isinstance(item, vy_ast.Tuple):
+                    hint = "assign to a tuple-typed variable and unpack it separately"
+                    raise StructureException(
+                        "Nested tuple assignment targets are not supported", item, hint=hint
+                    )
 
         target = get_expr_info(node.target)
 
@@ -587,29 +658,37 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         if info.location == DataLocation.CALLDATA:
             raise ImmutableViolation("Cannot write to calldata")
 
-        if info.modifiability == Modifiability.RUNTIME_CONSTANT:
-            if info.location == DataLocation.CODE:
-                if not func_t.is_constructor:
-                    raise ImmutableViolation("Immutable value cannot be written to")
+        if info.location == DataLocation.CODE:
+            if not func_t.is_constructor:
+                raise ImmutableViolation("Immutable value can only be mutated in the constructor")
 
-                # handle immutables
-                if info.var_info is not None:  # don't handle complex (struct,array) immutables
-                    # special handling for immutable variables in the ctor
-                    # TODO: maybe we want to remove this restriction.
-                    if info.var_info._modification_count != 0:
-                        raise ImmutableViolation(
-                            "Immutable value cannot be modified after assignment"
-                        )
-                    info.var_info._modification_count += 1
-            else:
-                raise ImmutableViolation("Environment variable cannot be written to")
+            # handle immutables
+            if info.var_info is not None:  # don't handle complex (struct,array) immutables
+                # special handling for immutable variables in the ctor
+                # TODO: maybe we want to remove this restriction.
+                if info.var_info._modification_count != 0:
+                    raise ImmutableViolation("Immutable value cannot be modified after assignment")
+                info.var_info._modification_count += 1
 
-        if info.modifiability == Modifiability.CONSTANT:
-            raise ImmutableViolation("Constant value cannot be written to.")
+        if info.location == DataLocation.UNSET:
+            raise ImmutableViolation("Read-only expression cannot be mutated.", target)
+
+        if _modifies_unbounded_member_through_subscript(target):
+            raise StructureException(
+                "Cannot modify an unbounded sequence member through an array element",
+                target,
+                hint="copy the element to a local, modify it, then store it back",
+            )
+
+        if _modifies_unbounded_element_in_place(target):
+            raise StructureException(
+                "Cannot modify an unbounded element in place",
+                target,
+                hint="copy the element to a local, modify the local and assign it back",
+            )
 
         var_access = _get_variable_access(target)
-        if var_access is None:
-            raise ImmutableViolation("Cannot modify temporary value", target)
+        assert var_access is not None
 
         info._writes.add(var_access)
 
@@ -663,7 +742,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
 
         func = call_node.func
 
-        fn_type = get_exact_type_from_node(func)
+        fn_type = get_exact_type_from_node(func, allow_type_exprs=True)
 
         if is_type_t(fn_type, EventT):
             raise StructureException("To call an event you must use the `log` statement", node)
@@ -705,10 +784,18 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         iter_val = iter_node.reduced()
 
         if isinstance(iter_val, vy_ast.List):
+            # TODO: This branch only exists because get_exact_type_from_node on e.g. `[1, 2]`
+            # raises, once every node has a single type, remove this branch
             len_ = len(iter_val.elements)
             if len_ == 0:
                 raise StructureException("For loop must have at least 1 iteration", iter_node)
-            iter_type = SArrayT(target_type, len_)
+            # a static array cannot hold unbounded items (see
+            # `SArrayT.from_annotation`), a DynArray can. any other item,
+            # such as a struct with unbounded members, has a fixed size
+            if is_unbounded_sequence_type(target_type):
+                iter_type = DArrayT(target_type, len_)
+            else:
+                iter_type = SArrayT(target_type, len_)
         else:
             try:
                 iter_type = get_exact_type_from_node(iter_node)
@@ -721,6 +808,10 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         if not isinstance(iter_type, (DArrayT, SArrayT)):
             raise InvalidType("Not an iterable type", iter_node)
 
+        # lint as error: the loop will never run
+        if iter_type.count == 0:
+            raise StructureException("For loop must have at least 1 iteration", iter_node)
+
         if not iter_type.value_type.is_subtype_of(target_type):
             # Isn't the expected type the target type ?
             raise TypeMismatch(f"Expected type of {iter_type.value_type}", target_node)
@@ -732,7 +823,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         return _get_variable_access(iter_val)
 
     # TODO: Implement a more standard "mutability of this expression" method and use it here
-    def _check_for_loop_modifiability(self, iter_node: vy_ast.VyperNode):
+    def _check_for_loop_mutability(self, iter_node: vy_ast.VyperNode):
         "Checks the expression X in `for something in X` does not modify state"
 
         args = None
@@ -761,6 +852,11 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
             raise StructureException("Invalid syntax for loop iterator", node.target.target)
 
         target_type = type_from_annotation(node.target.annotation, DataLocation.MEMORY)
+        if not is_runtime_sizable_type(target_type):
+            raise StructureException(
+                "Loop variables cannot contain unbounded sequence types inside aggregate types",
+                node.target.annotation,
+            )
 
         iter_var = None
         if isinstance(node.iter, vy_ast.Call):
@@ -784,7 +880,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
             for stmt in node.body:
                 self.visit(stmt)
 
-        self._check_for_loop_modifiability(node.iter)
+        self._check_for_loop_mutability(node.iter)
 
     def visit_If(self, node):
         self.expr_visitor.visit(node.test, BoolT())
@@ -799,7 +895,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
         # postcondition of Log.validate()
         assert isinstance(node.value, vy_ast.Call)
 
-        f = get_exact_type_from_node(node.value.func)
+        f = get_exact_type_from_node(node.value.func, allow_type_exprs=True)
         if is_type_t(f, ErrorT):
             raise StructureException(
                 "To raise a custom error you must use `raise` or `assert`", node
@@ -810,6 +906,8 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
             raise StructureException(
                 f"Cannot emit logs from {self.func.mutability} functions", node
             )
+        if f.typedef.is_anonymous:
+            raise UnimplementedException("Anonymous events are not currently supported", node)
         t = map_void(f.fetch_call_return(node.value))
         # CMC 2024-02-05 annotate the event type for codegen usage
         # TODO: refactor this
@@ -843,8 +941,11 @@ class FunctionAnalyzer(VyperNodeVisitorBase):
 
         self.expr_visitor.visit(node.value, self.func.return_type)
 
+    def visit_Pass(self, node):
+        pass
 
-class ExprVisitor(VyperNodeVisitorBase):
+
+class ExprVisitor(VyperNodeVisitorBase[None]):
     def __init__(self, function_analyzer: Optional[FunctionAnalyzer] = None):
         self.function_analyzer = function_analyzer
 
@@ -860,39 +961,88 @@ class ExprVisitor(VyperNodeVisitorBase):
             return "function"
         return "module"
 
+    def _interpolate(
+        self, min_t: VyperType, max_t: VyperType, *, pos: Optional[vy_ast.VyperNode] = None
+    ) -> VyperType:
+        """
+        Find the smallest type between `min_t` and `max_t` such that it contains no wildcards
+
+        `pos` is only used for location information in error messages (if present)
+        """
+
+        def interpolate_length(min_l: LengthUpperBound, max_l: LengthUpperBound) -> int | Inf:
+            if min_l != WILDCARD:
+                return min_l
+            elif max_l != WILDCARD:
+                return max_l
+            else:
+                return INF
+
+        assert min_t.is_subtype_of(max_t)
+
+        if isinstance(min_t, BottomT):
+            return max_t.resolve_wildcard()
+
+        if isinstance(min_t, DArrayT):
+            assert isinstance(max_t, DArrayT)
+            new_vt = self._interpolate(min_t.value_type, max_t.value_type, pos=pos)
+
+            new_l = interpolate_length(min_t.length, max_t.length)
+            DArrayT._validate_element_has_inline_size(new_vt, node=pos)
+            return DArrayT(new_vt, new_l)
+
+        if isinstance(min_t, SArrayT):
+            assert isinstance(max_t, SArrayT)
+            new_vt = self._interpolate(min_t.value_type, max_t.value_type, pos=pos)
+
+            return SArrayT(new_vt, min_t.length)
+
+        if isinstance(min_t, BytesT):
+            assert isinstance(max_t, BytesT)
+
+            return BytesT(interpolate_length(min_t.length, max_t.length))
+
+        if isinstance(min_t, StringT):
+            assert isinstance(max_t, StringT)
+
+            return StringT(interpolate_length(min_t.length, max_t.length))
+
+        if isinstance(min_t, TupleT):
+            assert isinstance(max_t, TupleT)
+            return TupleT(
+                tuple(
+                    self._interpolate(min_mt, max_mt, pos=pos)
+                    for min_mt, max_mt in zip(min_t.member_types, max_t.member_types, strict=True)
+                )
+            )
+
+        return min_t
+
     def _annotation_type(self, node: vy_ast.VyperNode, typ: VyperType) -> VyperType:
-        if not getattr(typ, "has_wildcard", False):
+        if not typ.has_wildcard:
             return typ
 
-        try:
-            possible_types = get_possible_types_from_node(node)
-        except VyperException:
-            # the expression has no standalone type. it already passed
-            # `validate_expected_type`, so resolve the wildcards without
-            # a bound.
-            return typ.resolve_wildcard()
-
-        # use the expected type to disambiguate expressions which have
-        # several possible types on their own (e.g. the literal `[]`), so
-        # that provably bounded expressions get a bounded annotation.
-        if any(isinstance(getattr(t, "value_type", None), BottomT) for t in possible_types):
-            # the empty list literal infers as the single type
-            # `DynArray[Never, 1]`, which matches any expected type and so
-            # disambiguates nothing. enumerate its element types instead.
-            possible_types = empty_list_candidate_types()
+        # keep the wildcards of list literal and ternary operands, so that
+        # `typ` fixes them instead of the first operand
+        possible_types = get_possible_types_from_node(node, keep_wildcards=True)
 
         candidates = [t for t in possible_types if t.is_subtype_of(typ)]
-        if len(candidates) != 1:
-            return typ.resolve_wildcard()
+        assert len(candidates) == 1
 
-        actual_typ = candidates[0]
-        if actual_typ.has_wildcard:
-            actual_typ = actual_typ.resolve_wildcard()
+        ret = self._interpolate(candidates[0], typ, pos=node)
 
-        if actual_typ.is_subtype_of(typ):
-            return actual_typ
+        # postconditions:
 
-        return typ.resolve_wildcard()
+        # expression type <: ret
+        assert any(t.is_subtype_of(ret) for t in possible_types)
+
+        # ret <: expected type
+        assert ret.is_subtype_of(typ)
+
+        # ret is wildcard free
+        assert not ret.has_wildcard
+
+        return ret
 
     def visit(self, node, typ):
         if typ is not VOID_TYPE and not isinstance(typ, TYPE_T):
@@ -953,7 +1103,7 @@ class ExprVisitor(VyperNodeVisitorBase):
         if self.func and self.func.mutability == StateMutability.PURE:
             _validate_pure_access(node, typ)
 
-        value_type = get_exact_type_from_node(node.value)
+        value_type = get_exact_type_from_node(node.value, allow_type_exprs=True)
 
         _validate_address_code(node, value_type)
 
@@ -990,7 +1140,7 @@ class ExprVisitor(VyperNodeVisitorBase):
         return self.visit(node.value, typ)
 
     def visit_Call(self, node: vy_ast.Call, typ: VyperType) -> None:
-        func_info = get_expr_info(node.func, is_callable=True)
+        func_info = get_expr_info(node.func, allow_type_exprs=True)
         func_type = func_info.typ
 
         # TODO: unify the APIs for different callable types so that
@@ -1066,61 +1216,58 @@ class ExprVisitor(VyperNodeVisitorBase):
                     )
 
             for arg, arg_typ in zip(node.args, func_type.argument_types):
-                if isinstance(arg, (vy_ast.Tuple, vy_ast.List)):
-                    has_nested_unbounded = _expr_contains_unbounded_sequence(arg, arg_typ)
-                else:
-                    try:
-                        actual_arg_typ = get_exact_type_from_node(arg)
-                    except VyperException:
-                        has_nested_unbounded = False
-                    else:
-                        if arg_typ.has_wildcard:
-                            # a wildcard call return resolves to the parameter
-                            # type, unless the parameter is itself a wildcard,
-                            # in which case it resolves to INF (see the
-                            # external call handling below)
-                            actual_arg_typ = actual_arg_typ.resolve_wildcard()
-                        has_nested_unbounded = type_contains_nested_unbounded_sequence(
-                            actual_arg_typ
-                        )
-
-                if has_nested_unbounded:
+                self.visit(arg, arg_typ)
+                # a wildcard parameter resolves against the argument, so only
+                # the inferred type shows whether INF landed inside a tuple or
+                # static array; an empty literal gets there without any
+                # element being visited
+                if not is_runtime_sizable_type(arg._metadata["type"]):
                     raise StructureException(
                         "Function arguments cannot contain unbounded sequence types "
                         "inside aggregate types",
                         arg,
                     )
-                self.visit(arg, arg_typ)
-            for kwarg in node.keywords:
-                # We should only see special kwargs
-                kwarg_typ = func_type.call_site_kwargs[kwarg.arg].typ
-                self.visit(kwarg.value, kwarg_typ)
 
             if func_type.is_external:
                 return_t = func_type.return_type
+                if return_t is not None and not is_runtime_sizable_return_type(return_t):
+                    raise StructureException(
+                        "External call returns cannot contain unbounded sequence types "
+                        "inside aggregate types",
+                        node,
+                    )
                 if return_t is not None and return_t.has_wildcard:
-                    if not typ.has_wildcard and typ is not VOID_TYPE:
-                        # Replace wildcard-containing type by the concrete expected type
-                        return_t = typ
-                    else:
-                        # Replace wildcards in the type by INF, since there is no expected type
-                        return_t = return_t.resolve_wildcard()
-                        # unsupported INF shapes from wildcard resolution only exist per call site
-                        if type_contains_unsupported_unbounded_sequence(return_t):
-                            raise StructureException(
-                                "Function returns cannot contain unbounded sequence types "
-                                "inside aggregate types",
-                                node,
-                            )
+                    # a call which returns a value always has an expected type
+                    assert typ is not VOID_TYPE
+                    # Replace the wildcards by the lengths of the expected type,
+                    # which can be wider than the fixed lengths of the return type.
+                    # Where the expected type has a wildcard too, the length is INF.
+                    return_t = self._interpolate(return_t, typ, pos=node)
+                    # unsupported INF shapes from wildcard resolution only exist per call site
+                    if not is_runtime_sizable_return_type(return_t):
+                        raise StructureException(
+                            "Function returns cannot contain unbounded sequence types "
+                            "inside aggregate types",
+                            node,
+                        )
                     # Sanity check
                     assert func_type.return_type is not None
                     assert return_t.is_subtype_of(func_type.return_type)
                 # TODO: Instead overwrite the normal type metadata ?
                 node._metadata["call_return_type"] = return_t
 
+            for kwarg in node.keywords:
+                # We should only see special kwargs
+                kwarg_typ = func_type.call_site_kwargs[kwarg.arg].typ
+                if kwarg.arg == "default_return_value":
+                    # the default stands in for the returned value, so it has
+                    # to fit the return type as resolved for this call site
+                    kwarg_typ = node._metadata["call_return_type"]
+                self.visit(kwarg.value, kwarg_typ)
+
         elif is_type_t(func_type, EventT):
             # event ctors
-            expected_types = func_type.typedef.arguments.values()  # type: ignore
+            expected_types = func_type.typedef.arguments.values()
             # Handle keyword args if present, otherwise use positional args
             if len(node.keywords) > 0:
                 for kwarg, arg_type in zip(node.keywords, expected_types):
@@ -1130,16 +1277,47 @@ class ExprVisitor(VyperNodeVisitorBase):
                     self.visit(arg, typ)
         elif is_type_t(func_type, StructT):
             # struct ctors
-            expected_types = func_type.typedef.members.values()  # type: ignore
+            expected_types = func_type.typedef.members.values()
             for kwarg, arg_type in zip(node.keywords, expected_types):
                 self.visit(kwarg.value, arg_type)
         elif isinstance(func_type, MemberFunctionT):
             if func_type.is_modifying and self.function_analyzer is not None:
                 # TODO refactor this
                 assert isinstance(node.func, vy_ast.Attribute)  # help mypy
+                if _reaches_unbounded_element(node.func.value):
+                    raise StructureException(
+                        "Cannot modify an unbounded element in place",
+                        node.func.value,
+                        hint="copy the element to a local, modify the local and assign it back",
+                    )
                 self.function_analyzer._handle_modification(node.func.value)
-            assert len(node.args) == len(func_type.arg_types)
-            for arg, arg_type in zip(node.args, func_type.arg_types):
+            for arg, arg_type in zip(node.args, func_type.arg_types, strict=True):
+                if func_type.name == "extend":
+                    # extend's parameter is `DynArray[..., INF]`; derive a
+                    # concrete expected type for the arg. candidates with a
+                    # wildcard top-level length specialize against the
+                    # destination type (the only concrete length at the call
+                    # site). interpolating against the parameter type fills
+                    # `Never` holes (empty literals carry no element type,
+                    # e.g. `x.extend([[]])`) and element wildcards with the
+                    # dst element type while keeping the candidate's own
+                    # lengths: the source length is extend's runtime
+                    # contract, so an over-capacity source reverts at
+                    # runtime instead of failing type checking.
+                    assert isinstance(arg_type, DArrayT)  # sanity check
+                    assert arg_type.length is INF
+                    dst_typ = func_type.underlying_type
+                    assert isinstance(dst_typ, DArrayT)  # mypy hint
+                    possible_types: list[VyperType] = []
+                    for t in get_possible_types_from_node(arg):
+                        if isinstance(t, DArrayT) and t.length is WILDCARD:
+                            continue
+                        if not t.is_subtype_of(arg_type):
+                            continue
+                        interpolated = self._interpolate(t, arg_type, pos=arg)
+                        assert not interpolated.has_wildcard
+                        possible_types.append(interpolated)
+                    arg_type = next(iter(possible_types), dst_typ)
                 self.visit(arg, arg_type)
         else:
             # builtin functions and interfaces
@@ -1153,7 +1331,7 @@ class ExprVisitor(VyperNodeVisitorBase):
                     mutability = func_type.get_mutability_at_call_site(node)
                 else:
                     mutability = func_type.mutability
-                self._check_call_mutability(mutability)  # type: ignore
+                self._check_call_mutability(mutability)
 
             arg_types = func_type.infer_arg_types(node, expected_return_typ=typ)  # type: ignore
             for arg, arg_type in zip(node.args, arg_types):
@@ -1172,7 +1350,14 @@ class ExprVisitor(VyperNodeVisitorBase):
                 ltyp = get_common_types(node.left, *node.right.elements).pop()
 
                 rlen = len(node.right.elements)
-                rtyp = SArrayT(ltyp, rlen)
+                if rlen == 0:
+                    always = isinstance(node.op, vy_ast.NotIn)
+                    raise InvalidOperation(
+                        "Cannot perform membership comparison against an empty list",
+                        node.right,
+                        hint=f"the result is always `{always}`",
+                    )
+                rtyp: VyperType = SArrayT(ltyp, rlen)
             else:
                 rtyp = get_exact_type_from_node(node.right)
                 if isinstance(rtyp, FlagT):
@@ -1198,10 +1383,16 @@ class ExprVisitor(VyperNodeVisitorBase):
 
     def visit_IfExp(self, node: vy_ast.IfExp, typ: VyperType) -> None:
         self.visit(node.test, BoolT())
+        if typ.has_wildcard:
+            # type both arms with the resolved type (cf. `_annotation_type`)
+            typ = self._annotation_type(node, typ)
         self.visit(node.body, typ)
         self.visit(node.orelse, typ)
 
     def visit_List(self, node: vy_ast.List, typ: VyperType) -> None:
+        if typ.has_wildcard:
+            # type the elements with the resolved element type (cf. `_annotation_type`)
+            typ = self._annotation_type(node, typ)
         assert isinstance(typ, (SArrayT, DArrayT))
         for element in node.elements:
             self.visit(element, typ.value_type)
@@ -1224,10 +1415,11 @@ class ExprVisitor(VyperNodeVisitorBase):
                     assert isinstance(index, vy_ast.Int)  # help mypy
                     value_type = possible_type.member_types[index.value]
                 else:
+                    assert isinstance(possible_type, (SArrayT, DArrayT, HashMapT))
                     value_type = possible_type.value_type
 
                 if typ.compare_type(value_type):
-                    base_type = possible_type
+                    base_type: VyperType = possible_type
                     break
             else:
                 # this should have been caught in

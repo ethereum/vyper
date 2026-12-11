@@ -101,7 +101,7 @@ jobs:
         # hevm dependency
         sudo apt-get install z3
 
-        wget --no-verbose -O hevm https://github.com/ethereum/hevm/releases/download/release/0.54.2/hevm-x86_64-linux
+        wget --no-verbose -O hevm https://github.com/ethereum/hevm/releases/download/release/0.58.0/hevm-x86_64-linux
         chmod +x hevm
         mkdir -p "$HOME/.local/bin/"
         mv hevm "$HOME/.local/bin/"
@@ -245,11 +245,32 @@ jobs:
         run: exit 1
 
 
+  # fetch test durations
+  # NOTE: if the tests get poorly distributed, run this and commit the resulting `.test_durations` file to the `vyper-test-durations` repo.
+  # `pytest -m "fuzzing" --store-durations -r aR tests/`
+  fetch-durations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+    - name: Fetch test-durations
+      run: curl --fail --location "https://raw.githubusercontent.com/vyperlang/vyper-test-durations/master/test_durations" -o .test_durations
+
+    - name: Upload test-durations artifact
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: test-durations
+        include-hidden-files: true
+        path: .test_durations
+        if-no-files-found: error
+        retention-days: 1
+
   # fuzzing + slow/exhaustive tests (things that are too slow to run in
   # the regular test suite)
   fuzzing:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: fetch-durations
 
     strategy:
       matrix:
@@ -257,6 +278,7 @@ jobs:
         # updated below as well.
         # python -c "print(list(range(1, 121)))"
         group: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120]
+        experimental-codegen: [true, false]
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,11 +294,11 @@ jobs:
     - name: Install dependencies
       run: pip install . --group test
 
-    # fetch test durations
-    # NOTE: if the tests get poorly distributed, run this and commit the resulting `.test_durations` file to the `vyper-test-durations` repo.
-    # `pytest -m "fuzzing" --store-durations -r aR tests/`
-    - name: Fetch test-durations
-      run: curl --location "https://raw.githubusercontent.com/vyperlang/vyper-test-durations/master/test_durations" -o .test_durations
+    # get test durations from artifact, see `fetch-durations` above
+    - name: Download test-durations
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: test-durations
 
     - name: Run tests
       run: |
@@ -285,6 +307,7 @@ jobs:
           --splits 120 \
           --group ${{ matrix.group }} \
           --splitting-algorithm least_duration \
+          ${{ matrix.experimental-codegen && '--experimental-codegen' || '' }} \
           --cov-config=pyproject.toml \
           --cov=vyper \
           tests/

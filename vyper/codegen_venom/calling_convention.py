@@ -9,15 +9,16 @@ This module is the single source of truth for these decisions.
 
 from __future__ import annotations
 
-from vyper.codegen.core import is_tuple_like
+from vyper.codegen_shared.abi_utils import is_tuple_like
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types import (
     VyperType,
+    is_pointer_cell_struct_type,
     is_supported_unbounded_tuple_type,
     is_unbounded_sequence_type,
     type_contains_unbounded_sequence,
 )
-from vyper.semantics.types.subscriptable import TupleT
+from vyper.semantics.types.subscriptable import DArrayT, TupleT
 
 # Maximum number of word-type arguments passed via the stack.
 MAX_STACK_ARGS = 6
@@ -54,10 +55,23 @@ def is_word_type(typ: VyperType) -> bool:
     return typ.memory_bytes_required == 32 and typ._is_prim_word
 
 
+def uses_packed_return(typ: VyperType | None) -> bool:
+    """Aggregates whose inline frames contain out-of-line payload pointers."""
+    if is_pointer_cell_struct_type(typ):
+        return True
+    if isinstance(typ, DArrayT):
+        # a pointer-cell struct element, or an unbounded element, which is
+        # itself a pointer cell
+        return type_contains_unbounded_sequence(typ.value_type)
+    return False
+
+
 def returns_dynamic_count(func_t) -> int:
     """How many memory-copy return pairs are returned via `dret`."""
     ret_t = func_t.return_type
     if is_unbounded_sequence_type(ret_t):
+        return 1
+    if uses_packed_return(ret_t):
         return 1
     if is_dynamic_tuple_return_type(ret_t):
         validate_dynamic_tuple_return_type(ret_t)

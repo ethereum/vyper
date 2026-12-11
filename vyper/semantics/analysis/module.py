@@ -41,9 +41,9 @@ from vyper.semantics.analysis.imports import ImportAnalyzer
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.analysis.local import ExprVisitor, analyze_functions, check_module_uses
 from vyper.semantics.analysis.utils import (
-    check_modifiability,
     get_exact_type_from_node,
     get_expr_info,
+    get_modifiability,
     structurally_equivalent,
 )
 from vyper.semantics.data_locations import DataLocation
@@ -60,11 +60,13 @@ from vyper.semantics.types import (
 )
 from vyper.semantics.types.function import ContractFunctionT, KeywordArg, _FunctionArg
 from vyper.semantics.types.infinity import (
+    is_supported_unbounded_tuple_type,
+    is_unbounded_dynarray_type,
+    is_unbounded_sequence_type,
     type_contains_unbounded_sequence,
-    type_contains_unsupported_unbounded_sequence,
 )
 from vyper.semantics.types.module import ModuleT
-from vyper.semantics.types.utils import type_from_annotation
+from vyper.semantics.types.utils import check_size_expr, type_from_annotation
 from vyper.utils import OrderedSet
 
 
@@ -442,7 +444,23 @@ def _validate_overrides(func_t: ContractFunctionT, node: vy_ast.FunctionDef):
         abstract_t.set_overridden_by(func_t)
 
 
-class ModuleAnalyzer(VyperNodeVisitorBase):
+def _is_supported_constant_type(typ: VyperType) -> bool:
+    """Return True if a constant can have type `typ`.
+
+    Constants hold INF only as a top-level sequence of elements without INF,
+    or a tuple of such sequences; a struct with INF members is never part of
+    a constant, including as the element of an INF DynArray.
+    """
+    if not type_contains_unbounded_sequence(typ):
+        return True
+    if is_supported_unbounded_tuple_type(typ):
+        return True
+    if is_unbounded_dynarray_type(typ):
+        return not type_contains_unbounded_sequence(typ.value_type)
+    return is_unbounded_sequence_type(typ)
+
+
+class ModuleAnalyzer(VyperNodeVisitorBase[None]):
     scope_name = "module"
 
     def __init__(self, module_node: vy_ast.Module, namespace: Namespace) -> None:
@@ -468,6 +486,10 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
 
         self._to_visit = self.ast.body.copy()
 
+        # size expressions in types which name constants that are not in
+        # the namespace yet; filled in by `get_index_value`
+        self.ast._metadata["deferred_size_exprs"] = []
+
         # handle imports
         self._visit_nodes_linear((vy_ast.Import, vy_ast.ImportFrom))
 
@@ -492,6 +514,10 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
         # run before exports for exception handling priority
         self._visit_nodes_looping((vy_ast.VariableDecl, vy_ast.FunctionDef))
 
+        # all module-level constants are in the namespace now
+        for size_expr in self.ast._metadata.pop("deferred_size_exprs"):
+            check_size_expr(size_expr)
+
         # mutates _exposed_functions
         self._visit_nodes_linear(vy_ast.ExportsDecl)
 
@@ -504,12 +530,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
             self.visit(n)
 
         # attach namespace to the module for downstream use.
-        _ns = Namespace()
-        # note that we don't just copy the namespace because
-        # there are constructor issues.
-        _ns.update({k: self.namespace[k] for k in self.namespace._scopes[-1]})  # type: ignore
-        _ns._scopes = self.namespace._scopes.copy()
-        self.ast._metadata["namespace"] = _ns
+        self.ast._metadata["namespace"] = self.namespace.copy()
 
     def _visit_nodes_linear(self, node_type):
         for node in self._to_visit.copy():
@@ -694,9 +715,9 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
         # CMC 2024-04-13 TODO: reduce nesting in this function
 
         for export_ann in export_annotations:
-            # set is_callable=True to give better error messages for imported
+            # set allow_type_exprs=True to give better error messages for imported
             # types, e.g. exports: some_module.MyEvent
-            info = get_expr_info(export_ann, is_callable=True)
+            info = get_expr_info(export_ann, allow_type_exprs=True)
 
             if info.var_info is not None:
                 decl = info.var_info.decl_node
@@ -824,7 +845,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
         )
 
         type_ = type_from_annotation(node.annotation, location)
-        if node.is_constant and type_contains_unsupported_unbounded_sequence(type_):
+        if node.is_constant and not _is_supported_constant_type(type_):
             raise StructureException(
                 "Constants cannot contain unbounded sequence types inside aggregate types",
                 node.annotation,
@@ -879,7 +900,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
             assert node.value is not None  # checked in VariableDecl.validate()
             ExprVisitor().visit(node.value, type_)  # performs validate_expected_type
 
-            if not check_modifiability(node.value, Modifiability.CONSTANT):
+            if get_modifiability(node.value) > Modifiability.CONSTANT:
                 raise StateAccessViolation("Value must be a literal", node.value)
 
             _validate_self_namespace()
@@ -942,7 +963,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
 
             import_info._typ = module_info
 
-            self.namespace[import_info.alias] = module_info
+            self.namespace.set_import(import_info.alias, module_info, import_info.decl_node)
 
     def _load_import(self, import_info: ImportInfo) -> ModuleInfo | InterfaceT:
         path = import_info.compiler_input.path
@@ -950,7 +971,7 @@ class ModuleAnalyzer(VyperNodeVisitorBase):
             module_ast = import_info.parsed
             with override_global_namespace(Namespace()):
                 module_t = _compute_module_type_r(module_ast)
-                return ModuleInfo(module_t, import_info.alias)
+                return ModuleInfo(module_t, import_info.decl_node)
 
         if path.suffix == ".vyi":
             module_ast = import_info.parsed

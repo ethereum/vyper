@@ -8,8 +8,8 @@ This module handles:
 - Constructor (deploy) code generation
 
 Two-phase compilation:
-1. generate_runtime_venom() - generates runtime code (deployed bytecode)
-2. generate_deploy_venom() - generates deploy code with runtime bytecode embedded
+1. generate_venom_runtime() - generates runtime code (deployed bytecode)
+2. generate_venom_deploy() - generates deploy code with runtime bytecode embedded
 """
 
 from __future__ import annotations
@@ -17,24 +17,37 @@ from __future__ import annotations
 from typing import Optional
 
 import vyper.ast as vy_ast
-from vyper.codegen import jumptable_utils
-from vyper.codegen.function_definitions.common import EntryPointInfo, _FuncIRInfo
+from vyper.codegen_shared import jumptable_utils
+from vyper.codegen_shared.function_info import (
+    EntryPointInfo,
+    _FuncIRInfo,
+    is_constructor,
+    is_fallback,
+    is_internal,
+    runtime_reachable_functions,
+)
 from vyper.codegen_venom.abi.abi_decoder import (
     abi_decode_to_buf,
     decode_unbounded_sequence_to_scratch,
 )
 from vyper.codegen_venom.buffer import Ptr
+from vyper.codegen_venom.bytestring_literal import LiteralPool
 from vyper.codegen_venom.constants import SELECTOR_BYTES, SELECTOR_SHIFT_BITS
 from vyper.codegen_venom.value import VyperValue
 from vyper.compiler.settings import Settings, _opt_codesize, _opt_lowering_only_ir
 from vyper.evm.opcodes import version_check
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.data_locations import DataLocation
-from vyper.semantics.types import TupleT, VyperType, is_unbounded_sequence_type
+from vyper.semantics.types import (
+    TupleT,
+    VyperType,
+    is_unbounded_sequence_type,
+    type_contains_unbounded_sequence,
+)
 from vyper.semantics.types.function import ContractFunctionT, StateMutability
 from vyper.semantics.types.module import ModuleT
-from vyper.utils import OrderedSet, method_id_int
-from vyper.venom.basicblock import IRLabel, IRLiteral, IRVariable
+from vyper.utils import method_id_int
+from vyper.venom.basicblock import IRLabel, IRLiteral, IROperand, IRVariable
 from vyper.venom.builder import VenomBuilder
 from vyper.venom.context import IRContext
 from vyper.venom.memory_location import Allocation
@@ -75,33 +88,6 @@ class IDGenerator:
             self._id = max(self._id, fn_t._function_id + 1)
 
 
-def _is_constructor(func_ast) -> bool:
-    return func_ast._metadata["func_type"].is_constructor
-
-
-def _is_fallback(func_ast) -> bool:
-    return func_ast._metadata["func_type"].is_fallback
-
-
-def _is_internal(func_ast) -> bool:
-    return func_ast._metadata["func_type"].is_internal
-
-
-def _runtime_reachable_functions(module_t: ModuleT, id_generator: IDGenerator):
-    """Calculate globally reachable functions for runtime code."""
-    ret: OrderedSet[ContractFunctionT] = OrderedSet()
-
-    for fn_t in module_t.exposed_functions:
-        assert isinstance(fn_t.ast_def, vy_ast.FunctionDef)
-        ret.update(fn_t.reachable_internal_functions)
-        ret.add(fn_t)
-
-    for fn_t in ret:
-        id_generator.ensure_id(fn_t)
-
-    return ret
-
-
 def _init_ir_info(func_t: ContractFunctionT) -> None:
     """Initialize IRInfo on a function if not already set."""
     if func_t._ir_info is None:
@@ -113,7 +99,7 @@ def _init_ir_info(func_t: ContractFunctionT) -> None:
 # =============================================================================
 
 
-def generate_runtime_venom(module_t: ModuleT, settings: Settings) -> IRContext:
+def generate_venom_runtime(module_t: ModuleT, settings: Settings) -> IRContext:
     """
     Generate runtime Venom IR directly from annotated AST.
 
@@ -124,21 +110,20 @@ def generate_runtime_venom(module_t: ModuleT, settings: Settings) -> IRContext:
     id_generator = IDGenerator(module_t)
 
     # Find all reachable functions
-    reachable = _runtime_reachable_functions(module_t, id_generator)
+    reachable = runtime_reachable_functions(module_t, id_generator)
     function_defs = [fn_t.ast_def for fn_t in reachable]
 
-    runtime_functions = [f for f in function_defs if not _is_constructor(f)]
-    internal_functions = [f for f in runtime_functions if _is_internal(f)]
-    external_functions = [
-        f for f in runtime_functions if not _is_internal(f) and not _is_fallback(f)
-    ]
-    default_function = next((f for f in runtime_functions if _is_fallback(f)), None)
+    runtime_functions = [f for f in function_defs if not is_constructor(f)]
+    internal_functions = [f for f in runtime_functions if is_internal(f)]
+    external_functions = [f for f in runtime_functions if not is_internal(f) and not is_fallback(f)]
+    default_function = next((f for f in runtime_functions if is_fallback(f)), None)
 
     # Create runtime IR context
     runtime_ctx = IRContext()
     runtime_fn = runtime_ctx.create_function("runtime")
     runtime_ctx.entry_function = runtime_fn  # Mark as entry point
     runtime_builder = VenomBuilder(runtime_ctx, runtime_fn)
+    literal_pool = LiteralPool()
 
     # Generate selector dispatch
     # Selection logic matches legacy codegen:
@@ -148,29 +133,33 @@ def generate_runtime_venom(module_t: ModuleT, settings: Settings) -> IRContext:
     # - otherwise: linear search
     if _opt_lowering_only_ir():
         _generate_selector_section_linear(
-            runtime_builder, module_t, external_functions, default_function
+            runtime_builder, module_t, literal_pool, external_functions, default_function
         )
     elif _opt_codesize() and len(external_functions) > 4:
         _generate_selector_section_dense(
-            runtime_builder, module_t, external_functions, default_function
+            runtime_builder, module_t, literal_pool, external_functions, default_function
         )
     elif len(external_functions) > 3:
         _generate_selector_section_sparse(
-            runtime_builder, module_t, external_functions, default_function
+            runtime_builder, module_t, literal_pool, external_functions, default_function
         )
     else:
         _generate_selector_section_linear(
-            runtime_builder, module_t, external_functions, default_function
+            runtime_builder, module_t, literal_pool, external_functions, default_function
         )
 
     # Generate internal functions for runtime
     for func_ast in internal_functions:
-        _generate_internal_function(runtime_ctx, module_t, func_ast, is_ctor_context=False)
+        _generate_internal_function(
+            runtime_ctx, module_t, literal_pool, func_ast, is_ctor_context=False
+        )
+
+    literal_pool.finalize(runtime_ctx)
 
     return runtime_ctx
 
 
-def generate_deploy_venom(
+def generate_venom_deploy(
     module_t: ModuleT,
     settings: Settings,
     runtime_bytecode: bytes,
@@ -196,18 +185,10 @@ def generate_deploy_venom(
     # Create deploy IR context
     deploy_ctx = IRContext()
 
-    # Add runtime bytecode as data section
-    deploy_ctx.append_data_section(IRLabel("runtime_begin"))
-    deploy_ctx.append_data_item(runtime_bytecode)
-
-    # Add CBOR metadata if provided
-    if cbor_metadata is not None:
-        deploy_ctx.append_data_section(IRLabel("cbor_metadata"))
-        deploy_ctx.append_data_item(cbor_metadata)
-
     deploy_fn = deploy_ctx.create_function("deploy")
     deploy_ctx.entry_function = deploy_fn  # Mark as entry point
     deploy_builder = VenomBuilder(deploy_ctx, deploy_fn)
+    literal_pool = LiteralPool()
 
     init_func_t = module_t.init_function
 
@@ -221,7 +202,12 @@ def generate_deploy_venom(
         # Generate constructor
         assert isinstance(init_func_t.ast_def, vy_ast.FunctionDef)
         _generate_constructor(
-            deploy_builder, module_t, init_func_t.ast_def, len(runtime_bytecode), immutables_len
+            deploy_builder,
+            module_t,
+            literal_pool,
+            init_func_t.ast_def,
+            len(runtime_bytecode),
+            immutables_len,
         )
 
         # Generate internal functions reachable from constructor
@@ -229,6 +215,7 @@ def generate_deploy_venom(
             _generate_internal_function(
                 deploy_ctx,
                 module_t,
+                literal_pool,
                 func_t.ast_def,
                 is_ctor_context=True,
                 immutables_len=immutables_len,
@@ -236,6 +223,18 @@ def generate_deploy_venom(
     else:
         # No constructor - just deploy runtime
         _generate_simple_deploy(deploy_builder, len(runtime_bytecode), immutables_len)
+
+    literal_pool.finalize(deploy_ctx)
+
+    # Add runtime bytecode as data section. This comes after the literal
+    # data sections so that the metadata stays the last bytes of the initcode.
+    deploy_ctx.append_data_section(IRLabel("runtime_begin"))
+    deploy_ctx.append_data_item(runtime_bytecode)
+
+    # Add CBOR metadata if provided
+    if cbor_metadata is not None:
+        deploy_ctx.append_data_section(IRLabel("cbor_metadata"))
+        deploy_ctx.append_data_item(cbor_metadata)
 
     return deploy_ctx
 
@@ -248,7 +247,8 @@ def generate_deploy_venom(
 def _generate_selector_section_linear(
     builder: VenomBuilder,
     module_t: ModuleT,
-    external_functions: list,
+    literal_pool: LiteralPool,
+    external_functions: list[vy_ast.FunctionDef],
     default_function: Optional[vy_ast.FunctionDef],
 ) -> None:
     """Generate O(n) linear selector dispatch.
@@ -326,10 +326,14 @@ def _generate_selector_section_linear(
             if has_kwargs:
                 # Entry point: handle kwargs, jump to common body
                 assert common_label is not None
-                _generate_entry_point_kwargs(builder, module_t, func_t, entry_info, common_label)
+                _generate_entry_point_kwargs(
+                    builder, module_t, literal_pool, func_t, entry_info, common_label
+                )
             else:
                 # No kwargs: generate body directly
-                _generate_external_function_body(builder, module_t, func_t, func_ast, entry_info)
+                _generate_external_function_body(
+                    builder, module_t, literal_pool, func_t, func_ast, entry_info
+                )
 
             # Continue checking other functions
             builder.append_block(next_check_bb)
@@ -344,7 +348,7 @@ def _generate_selector_section_linear(
         common_bb.label = common_label
         builder.append_block(common_bb)
         builder.set_block(common_bb)
-        _generate_common_function_body(builder, module_t, func_t, func_ast)
+        _generate_common_function_body(builder, module_t, literal_pool, func_t, func_ast)
 
     # Fallback block
     builder.append_block(fallback_bb)
@@ -361,7 +365,7 @@ def _generate_selector_section_linear(
             builder.assert_(is_zero)
 
         # Generate fallback body
-        _generate_fallback_body(builder, module_t, func_t, default_function)
+        _generate_fallback_body(builder, module_t, literal_pool, func_t, default_function)
     else:
         # No fallback - revert
         revert_buffer = codegen_ctx.allocate_buffer(0, annotation="fallback revert buffer")
@@ -371,7 +375,8 @@ def _generate_selector_section_linear(
 def _generate_selector_section_sparse(
     builder: VenomBuilder,
     module_t: ModuleT,
-    external_functions: list,
+    literal_pool: LiteralPool,
+    external_functions: list[vy_ast.FunctionDef],
     default_function: Optional[vy_ast.FunctionDef],
 ) -> None:
     """Generate O(1) average-case sparse jumptable selector dispatch.
@@ -524,12 +529,12 @@ def _generate_selector_section_sparse(
                         assert func_t._function_id is not None  # help mypy
                         common_label = common_labels[func_t._function_id]
                         _generate_entry_point_kwargs(
-                            builder, module_t, func_t, entry_info, common_label
+                            builder, module_t, literal_pool, func_t, entry_info, common_label
                         )
                     else:
                         # No kwargs: generate body directly
                         _generate_external_function_body(
-                            builder, module_t, func_t, func_ast, entry_info
+                            builder, module_t, literal_pool, func_t, func_ast, entry_info
                         )
 
                     # Continue with next check
@@ -546,7 +551,7 @@ def _generate_selector_section_sparse(
         common_bb.label = common_label
         builder.append_block(common_bb)
         builder.set_block(common_bb)
-        _generate_common_function_body(builder, module_t, func_t, func_ast)
+        _generate_common_function_body(builder, module_t, literal_pool, func_t, func_ast)
 
     # Fallback block
     builder.append_block(fallback_bb)
@@ -563,7 +568,7 @@ def _generate_selector_section_sparse(
             builder.assert_(is_zero)
 
         # Generate fallback body
-        _generate_fallback_body(builder, module_t, func_t, default_function)
+        _generate_fallback_body(builder, module_t, literal_pool, func_t, default_function)
     else:
         # No fallback - revert
         revert_buffer = codegen_ctx.allocate_buffer(0, annotation="fallback revert buffer")
@@ -573,7 +578,8 @@ def _generate_selector_section_sparse(
 def _generate_selector_section_dense(
     builder: VenomBuilder,
     module_t: ModuleT,
-    external_functions: list,
+    literal_pool: LiteralPool,
+    external_functions: list[vy_ast.FunctionDef],
     default_function: Optional[vy_ast.FunctionDef],
 ) -> None:
     """Generate O(1) dense jumptable selector dispatch.
@@ -804,10 +810,14 @@ def _generate_selector_section_dense(
             # Entry point: handle kwargs, jump to common body
             assert func_t._function_id is not None  # help mypy
             common_label = common_labels[func_t._function_id]
-            _generate_entry_point_kwargs(builder, module_t, func_t, entry_info, common_label)
+            _generate_entry_point_kwargs(
+                builder, module_t, literal_pool, func_t, entry_info, common_label
+            )
         else:
             # No kwargs: generate body directly (entry checks already done in dispatcher)
-            _generate_external_function_body(builder, module_t, func_t, func_ast, entry_info)
+            _generate_external_function_body(
+                builder, module_t, literal_pool, func_t, func_ast, entry_info
+            )
 
     # Generate deferred common bodies for functions with kwargs
     for func_ast, func_t, common_label in deferred_common_bodies:
@@ -815,7 +825,7 @@ def _generate_selector_section_dense(
         common_bb.label = common_label
         builder.append_block(common_bb)
         builder.set_block(common_bb)
-        _generate_common_function_body(builder, module_t, func_t, func_ast)
+        _generate_common_function_body(builder, module_t, literal_pool, func_t, func_ast)
 
     # Fallback block
     builder.append_block(fallback_bb)
@@ -832,7 +842,7 @@ def _generate_selector_section_dense(
             builder.assert_(is_zero)
 
         # Generate fallback body
-        _generate_fallback_body(builder, module_t, func_t, default_function)
+        _generate_fallback_body(builder, module_t, literal_pool, func_t, default_function)
     else:
         # No fallback - revert
         revert_buffer = fallback_codegen_ctx.allocate_buffer(0, annotation="fallback revert buffer")
@@ -892,6 +902,7 @@ def _generate_external_entry_points(func_t: ContractFunctionT) -> dict[str, Entr
 def _generate_external_function_body(
     builder: VenomBuilder,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_t: ContractFunctionT,
     func_ast: vy_ast.FunctionDef,
     entry_info: EntryPointInfo,
@@ -912,6 +923,7 @@ def _generate_external_function_body(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=False,
+        literal_pool=literal_pool,
     )
 
     # Register positional args from calldata
@@ -939,6 +951,7 @@ def _generate_external_function_body(
 def _generate_entry_point_kwargs(
     builder: VenomBuilder,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_t: ContractFunctionT,
     entry_info: EntryPointInfo,
     common_label: IRLabel,
@@ -958,6 +971,7 @@ def _generate_entry_point_kwargs(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=False,
+        literal_pool=literal_pool,
     )
 
     # Handle kwargs - write to pre-allocated allocas
@@ -970,6 +984,7 @@ def _generate_entry_point_kwargs(
 def _generate_common_function_body(
     builder: VenomBuilder,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_t: ContractFunctionT,
     func_ast: vy_ast.FunctionDef,
 ) -> None:
@@ -990,6 +1005,7 @@ def _generate_common_function_body(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=False,
+        literal_pool=literal_pool,
     )
 
     # Register positional args from calldata
@@ -1081,6 +1097,20 @@ def _get_abi_arg_ptr(
     return VyperValue.from_ptr(Ptr(operand=static_loc, location=loc), member_typ)
 
 
+def _aggregate_arg_hi(ctx: VenomCodegenContext, arg, elem_src: VyperValue) -> IROperand | None:
+    """Return the payload bound for an aggregate argument, or None.
+
+    An INF member inside a struct has no length cap of its own, so the
+    caller-controlled length needs the same bound a top-level INF argument
+    gets. Wholly bounded arguments keep the legacy clamp-only decode.
+    """
+    if not type_contains_unbounded_sequence(arg.typ):
+        return None
+
+    assert elem_src.location is not None, "src must have a location for ABI decoding"
+    return _abi_arg_hi(ctx, elem_src.location)
+
+
 def _register_abi_arg_from_src(ctx: VenomCodegenContext, arg, elem_src: VyperValue) -> None:
     if is_unbounded_sequence_type(arg.typ):
         assert elem_src.location is not None, "src must have a location for ABI decoding"
@@ -1096,8 +1126,9 @@ def _register_abi_arg_from_src(ctx: VenomCodegenContext, arg, elem_src: VyperVal
 
     # Bounded args are capped by the length<=maxlen / count<=max clamp, and
     # calldata/code overreads zero-fill, so (like legacy) no hi bound is needed.
-    # Unbounded (INF) args get their payload bound in the early-return path above.
-    abi_decode_to_buf(ctx, var.value.operand, elem_src, hi=None)
+    # Unbounded (INF) args get their payload bound in the early-return path
+    # above, aggregates holding one in `_aggregate_arg_hi`.
+    abi_decode_to_buf(ctx, var.value.operand, elem_src, hi=_aggregate_arg_hi(ctx, arg, elem_src))
 
 
 def _store_abi_arg_to_existing_ptr(
@@ -1111,7 +1142,7 @@ def _store_abi_arg_to_existing_ptr(
         return
 
     # Bounded args are capped by the type clamp; no hi bound needed (see above).
-    abi_decode_to_buf(ctx, dst, elem_src, hi=None)
+    abi_decode_to_buf(ctx, dst, elem_src, hi=_aggregate_arg_hi(ctx, arg, elem_src))
 
 
 def _register_default_arg(ctx: VenomCodegenContext, arg, default_node: vy_ast.VyperNode) -> None:
@@ -1142,12 +1173,7 @@ def _store_default_arg_to_existing_ptr(
         ctx.store_pointer_cell(dst, val.operand, IRLiteral(0))
         return
 
-    if arg.typ._is_prim_word:
-        default_val = Expr(default_node, ctx).lower_value()
-        ctx.builder.mstore(dst, default_val)
-    else:
-        default_vv = Expr(default_node, ctx).lower()
-        ctx.store_vyper_value(default_vv, dst, arg.typ)
+    ctx.store_vyper_value(Expr(default_node, ctx).lower(), dst, arg.typ)
 
 
 def _handle_kwargs(
@@ -1310,6 +1336,7 @@ def _register_kwarg_variables(ctx: VenomCodegenContext, func_t: ContractFunction
 def _generate_fallback_body(
     builder: VenomBuilder,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_t: ContractFunctionT,
     func_ast: vy_ast.FunctionDef,
 ) -> None:
@@ -1320,6 +1347,7 @@ def _generate_fallback_body(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=False,
+        literal_pool=literal_pool,
     )
 
     # Nonreentrant lock
@@ -1341,6 +1369,7 @@ def _generate_fallback_body(
 def _generate_internal_function(
     ir_ctx: IRContext,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_ast: vy_ast.FunctionDef,
     is_ctor_context: bool,
     immutables_len: int = 0,
@@ -1365,6 +1394,7 @@ def _generate_internal_function(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=is_ctor_context,
+        literal_pool=literal_pool,
     )
 
     # Reserve immutables region for ctor context internal functions.
@@ -1448,6 +1478,7 @@ def _generate_internal_function(
 def _generate_constructor(
     builder: VenomBuilder,
     module_t: ModuleT,
+    literal_pool: LiteralPool,
     func_ast: vy_ast.FunctionDef,
     runtime_codesize: int,
     immutables_len: int,
@@ -1463,6 +1494,7 @@ def _generate_constructor(
         func_t=func_t,
         constancy=_get_constancy(func_t),
         is_ctor_context=True,
+        literal_pool=literal_pool,
     )
 
     # Payable check
