@@ -127,6 +127,14 @@ pragma_examples = [
         Settings(optimize=OptimizationLevel.CODESIZE),
         None,
     ),
+    # variations of the above with varying whitespace
+    (
+        """
+    # pragma optimize codesize
+    """,
+        Settings(optimize=OptimizationLevel.CODESIZE),
+        None,
+    ),
     (
         """
     #pragma optimize none
@@ -233,6 +241,18 @@ def test_parse_venom_pragma(code):
 
 
 invalid_pragmas = [
+    # needs a setting
+    "# pragma",
+    "# pragma ",
+    # tab is not a valid separator
+    "# pragma\tnonreentrancy on",
+    "# pragma nonreentrancy\ton",
+    "# pragma optimize \tcodesize",
+    "# pragma optimize\t codesize",
+    # reentrancy does not exist, should be nonreentrancy
+    """
+# pragma reentrancy on
+    """
     # evm-versionnn
     """
 # pragma evm-versionnn cancun
@@ -304,3 +324,155 @@ def bar():
     assert annotation.lineno == 2
     assert annotation.col_offset == 0
     assert annotation.full_source_code == lib
+
+
+def _assert_single_pragma_warning(record) -> None:
+    assert len(record) == 1
+    (warn1,) = record
+    assert warn1.message.message == "comment contains `pragma`, but is not a valid pragma"
+    assert warn1.message.hint is None
+
+
+BAD_PRAGMA = [
+    "#  pragma optimize codesize",
+    "#\tpragma optimize codesize",
+    "#\t \tpragma optimize codesize",
+    "# \u200bpragma nonreentrancy on",
+    "#\u200b pragma nonreentrancy on",
+    "## pragma nonreentrancy on",
+    "#Pragma nonreentrancy on",  # note: the no space version on its own is valid
+    "# this also contains pragma, so it will warn",
+    "# pragmatic choice, this should warn (and not error) as well",
+]
+
+
+@pytest.mark.parametrize("pragma_line", BAD_PRAGMA)
+def test_warn_on_pragma_standalone(pragma_line):
+
+    with pytest.warns() as record:
+        compile_code(pragma_line)
+
+    _assert_single_pragma_warning(record)
+
+
+@pytest.mark.parametrize("pragma_line", BAD_PRAGMA)
+def test_warn_on_pragma_with_meat(pragma_line):
+
+    main = f"""
+{pragma_line}
+
+# code below is just to give more meat, shouldn't matter
+
+x: uint256
+
+@external
+def set_x(y: uint256):
+    self.x = y
+    """
+
+    with pytest.warns() as record:
+        compile_code(main)
+
+    _assert_single_pragma_warning(record)
+
+
+@pytest.mark.parametrize("pragma_line", BAD_PRAGMA)
+def test_warn_on_pragma_standalone_in_lib(pragma_line, make_input_bundle):
+
+    lib = pragma_line
+
+    main = """
+import lib
+    """
+
+    input_bundle = make_input_bundle({"lib.vy": lib})
+    with pytest.warns() as record:
+        compile_code(main, input_bundle=input_bundle)
+
+    _assert_single_pragma_warning(record)
+
+
+@pytest.mark.parametrize("pragma_line", BAD_PRAGMA)
+def test_warn_on_pragma_with_meat_in_lib(pragma_line, make_input_bundle):
+
+    lib = f"""
+{pragma_line}
+
+# code below is just to give more meat, shouldn't matter
+
+counter: uint256
+
+def increment():
+    self.counter += 1
+    """
+
+    main = """
+import lib
+
+# code below is just to give more meat, shouldn't matter
+
+initializes: lib
+
+@external
+def return_then_increment() -> uint256:
+    ret: uint256 = lib.counter
+    lib.increment()
+    return ret
+    """
+
+    input_bundle = make_input_bundle({"lib.vy": lib})
+    with pytest.warns() as record:
+        compile_code(main, input_bundle=input_bundle)
+
+    _assert_single_pragma_warning(record)
+
+
+def test_two_warns_on_two_pragmas_one_file():
+
+    main = """
+# non-existant syntax
+# pragmas evm-version shanghai ; version ^0.4.0
+
+# capitalized
+# PRAGMA nonreentrancy on
+    """
+
+    with pytest.warns() as record:
+        compile_code(main)
+
+    assert len(record) == 2
+    warn1, warn2 = record
+
+    assert warn1.message.message == "comment contains `pragma`, but is not a valid pragma"
+    assert warn1.message.hint is None
+
+    assert warn2.message.message == "comment contains `pragma`, but is not a valid pragma"
+    assert warn2.message.hint is None
+
+
+def test_two_warns_on_two_pragmas_split(make_input_bundle):
+
+    lib = """
+# non-existant syntax
+# pragmas evm-version shanghai ; version ^0.4.0
+    """
+
+    main = """
+# capitalized
+# PRAGMA nonreentrancy on
+
+import lib
+    """
+
+    input_bundle = make_input_bundle({"lib.vy": lib})
+    with pytest.warns() as record:
+        compile_code(main, input_bundle=input_bundle)
+
+    assert len(record) == 2
+    warn1, warn2 = record
+
+    assert warn1.message.message == "comment contains `pragma`, but is not a valid pragma"
+    assert warn1.message.hint is None
+
+    assert warn2.message.message == "comment contains `pragma`, but is not a valid pragma"
+    assert warn2.message.hint is None
