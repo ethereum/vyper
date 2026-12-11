@@ -377,7 +377,11 @@ def foo():
                             "ast_type": "Name",
                             "id": "s",
                             "node_id": 24,
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                         "value": {
                             "args": [
@@ -385,7 +389,13 @@ def foo():
                                     "ast_type": "Attribute",
                                     "attr": "Foo",
                                     "node_id": 33,
-                                    "type": {"type_t": {"name": "Foo", "typeclass": "struct"}},
+                                    "type": {
+                                        "type_t": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        }
+                                    },
                                     "value": {
                                         "ast_type": "Name",
                                         "id": "lib1",
@@ -407,7 +417,11 @@ def foo():
                             },
                             "keywords": [],
                             "node_id": 30,
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                     },
                 ],
@@ -499,7 +513,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 21,
                                 "value": 20,
-                                "folded_value": {"ast_type": "Int", "node_id": 21, "value": 20},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 21,
+                                    "value": 20,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                             "value": {"ast_type": "Name", "id": "Bytes", "node_id": 19},
                         },
@@ -521,7 +551,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 29,
                                 "value": 32,
-                                "folded_value": {"ast_type": "Int", "node_id": 29, "value": 32},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 29,
+                                    "value": 32,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                             "value": {"ast_type": "Name", "id": "String", "node_id": 27},
                         },
@@ -602,10 +648,22 @@ def foo():
                                         "ast_type": "Int",
                                         "node_id": 51,
                                         "value": 1,
+                                        "type": {
+                                            "bits": 256,
+                                            "is_signed": False,
+                                            "name": "uint256",
+                                            "typeclass": "integer",
+                                        },
                                         "folded_value": {
                                             "ast_type": "Int",
                                             "node_id": 51,
                                             "value": 1,
+                                            "type": {
+                                                "bits": 256,
+                                                "is_signed": False,
+                                                "name": "uint256",
+                                                "typeclass": "integer",
+                                            },
                                         },
                                     },
                                     "value": {"ast_type": "Name", "id": "Foo", "node_id": 49},
@@ -633,10 +691,18 @@ def foo():
                     "ast_type": "Name",
                     "id": "foo_var",
                     "node_id": 57,
-                    "type": {"name": "Foo", "typeclass": "struct"},
+                    "type": {
+                        "name": "Foo",
+                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                        "typeclass": "struct",
+                    },
                 },
                 "value": None,
-                "type": {"name": "Foo", "typeclass": "struct"},
+                "type": {
+                    "name": "Foo",
+                    "type_decl_node": {"node_id": 1, "source_id": 0},
+                    "typeclass": "struct",
+                },
             },
             {
                 "annotation": {
@@ -646,7 +712,23 @@ def foo():
                         "ast_type": "Int",
                         "node_id": 67,
                         "value": 1,
-                        "folded_value": {"ast_type": "Int", "node_id": 67, "value": 1},
+                        "type": {
+                            "bits": 256,
+                            "is_signed": False,
+                            "name": "uint256",
+                            "typeclass": "integer",
+                        },
+                        "folded_value": {
+                            "ast_type": "Int",
+                            "node_id": 67,
+                            "value": 1,
+                            "type": {
+                                "bits": 256,
+                                "is_signed": False,
+                                "name": "uint256",
+                                "typeclass": "integer",
+                            },
+                        },
                     },
                     "value": {"ast_type": "Name", "id": "Foo", "node_id": 65},
                 },
@@ -663,7 +745,11 @@ def foo():
                     "node_id": 62,
                     "type": {
                         "length": 1,
-                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                        "value_type": {
+                            "name": "Foo",
+                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                            "typeclass": "struct",
+                        },
                         "name": "$SArray",
                         "typeclass": "static_array",
                     },
@@ -671,7 +757,11 @@ def foo():
                 "value": None,
                 "type": {
                     "length": 1,
-                    "value_type": {"name": "Foo", "typeclass": "struct"},
+                    "value_type": {
+                        "name": "Foo",
+                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                        "typeclass": "struct",
+                    },
                     "name": "$SArray",
                     "typeclass": "static_array",
                 },
@@ -688,7 +778,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 78,
                                 "value": 5,
-                                "folded_value": {"ast_type": "Int", "node_id": 78, "value": 5},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 78,
+                                    "value": 5,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                         ],
                         "node_id": 75,
@@ -708,7 +814,11 @@ def foo():
                     "node_id": 70,
                     "type": {
                         "length": 5,
-                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                        "value_type": {
+                            "name": "Foo",
+                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                            "typeclass": "struct",
+                        },
                         "name": "DynArray",
                         "typeclass": "dynamic_array",
                     },
@@ -716,7 +826,11 @@ def foo():
                 "value": None,
                 "type": {
                     "length": 5,
-                    "value_type": {"name": "Foo", "typeclass": "struct"},
+                    "value_type": {
+                        "name": "Foo",
+                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                        "typeclass": "struct",
+                    },
                     "name": "DynArray",
                     "typeclass": "dynamic_array",
                 },
@@ -774,7 +888,11 @@ def foo():
                     "node_id": 87,
                     "type": {
                         "key_type": {"name": "address"},
-                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                        "value_type": {
+                            "name": "Foo",
+                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                            "typeclass": "struct",
+                        },
                         "name": "HashMap",
                         "typeclass": "hashmap",
                     },
@@ -782,7 +900,11 @@ def foo():
                 "value": None,
                 "type": {
                     "key_type": {"name": "address"},
-                    "value_type": {"name": "Foo", "typeclass": "struct"},
+                    "value_type": {
+                        "name": "Foo",
+                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                        "typeclass": "struct",
+                    },
                     "name": "HashMap",
                     "typeclass": "hashmap",
                 },
@@ -795,7 +917,23 @@ def foo():
                         "ast_type": "Int",
                         "node_id": 105,
                         "value": 2,
-                        "folded_value": {"ast_type": "Int", "node_id": 105, "value": 2},
+                        "type": {
+                            "bits": 256,
+                            "is_signed": False,
+                            "name": "uint256",
+                            "typeclass": "integer",
+                        },
+                        "folded_value": {
+                            "ast_type": "Int",
+                            "node_id": 105,
+                            "value": 2,
+                            "type": {
+                                "bits": 256,
+                                "is_signed": False,
+                                "name": "uint256",
+                                "typeclass": "integer",
+                            },
+                        },
                     },
                     "value": {"ast_type": "Name", "id": "uint256", "node_id": 103},
                 },
@@ -847,7 +985,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 116,
                                 "value": 5,
-                                "folded_value": {"ast_type": "Int", "node_id": 116, "value": 5},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 116,
+                                    "value": 5,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                         ],
                         "node_id": 113,
@@ -1020,7 +1174,11 @@ def foo():
                                 "node_id": 143,
                                 "type": {"name": "self"},
                             },
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                         "value": {
                             "args": [
@@ -1028,7 +1186,13 @@ def foo():
                                     "ast_type": "Name",
                                     "id": "Foo",
                                     "node_id": 149,
-                                    "type": {"type_t": {"name": "Foo", "typeclass": "struct"}},
+                                    "type": {
+                                        "type_t": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        }
+                                    },
                                 }
                             ],
                             "ast_type": "Call",
@@ -1040,7 +1204,11 @@ def foo():
                             },
                             "keywords": [],
                             "node_id": 146,
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                     },
                     {
@@ -1083,12 +1251,20 @@ def foo():
                                 },
                                 "type": {
                                     "length": 1,
-                                    "value_type": {"name": "Foo", "typeclass": "struct"},
+                                    "value_type": {
+                                        "name": "Foo",
+                                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                                        "typeclass": "struct",
+                                    },
                                     "name": "$SArray",
                                     "typeclass": "static_array",
                                 },
                             },
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                         "value": {
                             "args": [
@@ -1096,7 +1272,13 @@ def foo():
                                     "ast_type": "Name",
                                     "id": "Foo",
                                     "node_id": 162,
-                                    "type": {"type_t": {"name": "Foo", "typeclass": "struct"}},
+                                    "type": {
+                                        "type_t": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        }
+                                    },
                                 }
                             ],
                             "ast_type": "Call",
@@ -1108,7 +1290,11 @@ def foo():
                             },
                             "keywords": [],
                             "node_id": 159,
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                     },
                     {
@@ -1151,12 +1337,20 @@ def foo():
                                 },
                                 "type": {
                                     "length": 5,
-                                    "value_type": {"name": "Foo", "typeclass": "struct"},
+                                    "value_type": {
+                                        "name": "Foo",
+                                        "type_decl_node": {"node_id": 1, "source_id": 0},
+                                        "typeclass": "struct",
+                                    },
                                     "name": "DynArray",
                                     "typeclass": "dynamic_array",
                                 },
                             },
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                         "value": {
                             "args": [
@@ -1164,7 +1358,13 @@ def foo():
                                     "ast_type": "Name",
                                     "id": "Foo",
                                     "node_id": 175,
-                                    "type": {"type_t": {"name": "Foo", "typeclass": "struct"}},
+                                    "type": {
+                                        "type_t": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        }
+                                    },
                                 }
                             ],
                             "ast_type": "Call",
@@ -1176,7 +1376,11 @@ def foo():
                             },
                             "keywords": [],
                             "node_id": 172,
-                            "type": {"name": "Foo", "typeclass": "struct"},
+                            "type": {
+                                "name": "Foo",
+                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                "typeclass": "struct",
+                            },
                         },
                     },
                     {
@@ -1197,7 +1401,11 @@ def foo():
                                     },
                                     "type": {
                                         "length": 1,
-                                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                                        "value_type": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        },
                                         "name": "$SArray",
                                         "typeclass": "static_array",
                                     },
@@ -1221,7 +1429,11 @@ def foo():
                                         "length": 1,
                                         "name": "$SArray",
                                         "typeclass": "static_array",
-                                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                                        "value_type": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        },
                                     },
                                     {
                                         "bits": 256,
@@ -1243,7 +1455,11 @@ def foo():
                                         "length": 1,
                                         "name": "$SArray",
                                         "typeclass": "static_array",
-                                        "value_type": {"name": "Foo", "typeclass": "struct"},
+                                        "value_type": {
+                                            "name": "Foo",
+                                            "type_decl_node": {"node_id": 1, "source_id": 0},
+                                            "typeclass": "struct",
+                                        },
                                     },
                                     {
                                         "bits": 256,
@@ -1273,6 +1489,10 @@ def foo():
                                                     "typeclass": "static_array",
                                                     "value_type": {
                                                         "name": "Foo",
+                                                        "type_decl_node": {
+                                                            "node_id": 1,
+                                                            "source_id": 0,
+                                                        },
                                                         "typeclass": "struct",
                                                     },
                                                 },
@@ -1314,7 +1534,11 @@ def foo():
                                             "length": 1,
                                             "name": "$SArray",
                                             "typeclass": "static_array",
-                                            "value_type": {"name": "Foo", "typeclass": "struct"},
+                                            "value_type": {
+                                                "name": "Foo",
+                                                "type_decl_node": {"node_id": 1, "source_id": 0},
+                                                "typeclass": "struct",
+                                            },
                                         },
                                         {
                                             "bits": 256,
@@ -2115,3 +2339,37 @@ def foo():
     for key in keys:
         assert lib1_ast[key] == lib1_import_ast[key]
         assert lib2_ast[key] == lib2_import_ast[key]
+
+
+def test_public_getter_type_decl_node(make_input_bundle):
+    # a public getter called through a module's interface: its function type's
+    # decl_node is the synthetic getter FunctionDef, which has no node_id
+    lib1 = """
+is_member: public(HashMap[address, bool])
+    """
+    main = """
+import lib1
+
+@external
+def foo(a: address, o: lib1.__interface__) -> bool:
+    return staticcall o.is_member(a)
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1, "main.vy": main})
+    main_file = input_bundle.load_file("main.vy")
+    out = compiler.compile_from_file_input(
+        main_file, input_bundle=input_bundle, output_formats=["annotated_ast_dict"]
+    )
+    ast_dict = out["annotated_ast_dict"]
+
+    lib1_ast = ast_dict["imports"][0]
+    var_decl = lib1_ast["body"][0]
+    assert var_decl["ast_type"] == "VariableDecl"
+
+    call = ast_dict["ast"]["body"][1]["body"][0]["value"]["value"]
+    getter_type = call["func"]["type"]
+    assert getter_type["name"] == "is_member"
+    # the getter's type points at the `public()` declaration it was generated from
+    assert getter_type["type_decl_node"] == {
+        "node_id": var_decl["node_id"],
+        "source_id": lib1_ast["source_id"],
+    }

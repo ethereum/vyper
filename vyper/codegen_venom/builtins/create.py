@@ -316,11 +316,15 @@ def lower_raw_create(node: vy_ast.Call, ctx: VenomCodegenContext) -> IROperand:
         assert bytecode_vv.location is not None
         # Allocate memory buffer and copy from storage/transient
         mem_buf = ctx.new_temporary_value(bytecode_typ)
-        ctx.slot_to_memory(
-            bytecode_vv.operand,
+        ctx.slot_to_memory(bytecode_vv.operand, mem_buf.operand, bytecode_typ, bytecode_vv.location)
+        bytecode = mem_buf.operand
+    elif bytecode_vv.location is DataLocation.IMMUTABLES:
+        mem_buf = ctx.new_temporary_value(bytecode_typ)
+        ctx.copy_to_memory(
             mem_buf.operand,
-            bytecode_typ.storage_size_in_words,
-            bytecode_vv.location,
+            bytecode_vv.operand,
+            bytecode_typ.memory_bytes_required,
+            DataLocation.IMMUTABLES,
         )
         bytecode = mem_buf.operand
     else:

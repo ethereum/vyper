@@ -5,9 +5,9 @@ import operator
 from vyper import ast as vy_ast
 from vyper.abi_types import ABI_Tuple
 from vyper.ast.validation import validate_call_args
-from vyper.codegen.abi_encoder import abi_encode
-from vyper.codegen.context import Context
-from vyper.codegen.core import (
+from vyper.codegen_legacy.abi_encoder import abi_encode
+from vyper.codegen_legacy.context import Context
+from vyper.codegen_legacy.core import (
     LOAD,
     STORE,
     IRnode,
@@ -37,9 +37,9 @@ from vyper.codegen.core import (
     shr,
     unwrap_location,
 )
-from vyper.codegen.expr import Expr
-from vyper.codegen.ir_node import Encoding, scope_multi
-from vyper.codegen.keccak256_helper import keccak256_helper
+from vyper.codegen_legacy.expr import Expr
+from vyper.codegen_legacy.ir_node import Encoding, scope_multi
+from vyper.codegen_legacy.keccak256_helper import keccak256_helper
 from vyper.evm.address_space import MEMORY
 from vyper.evm.opcodes import version_check
 from vyper.exceptions import (
@@ -495,6 +495,11 @@ class Len(BuiltinFunctionT):
         arg = Expr(node.args[0], context).ir_node
         if arg.value == "~calldata":
             return IRnode.from_list(["calldatasize"], typ=UINT256_T)
+        if arg.value == "multi":
+            # a list literal (or folded list constant) is not a pointer. copy
+            # it to memory rather than counting its elements, so that the
+            # elements are still evaluated.
+            arg = ensure_in_memory(arg, context)
         return get_bytearray_length(arg)
 
 
@@ -866,7 +871,7 @@ class Extract32(BuiltinFunctionT):
             output_type = type_from_annotation(node.keywords[0].value)
             if not isinstance(output_type, (AddressT, BytesM_T, IntegerT)):
                 raise InvalidType(
-                    "Output type must be one of integer, bytes32 or address", node.keywords[0].value
+                    "Output type must be one of integer, bytesM or address", node.keywords[0].value
                 )
             output_typedef = TYPE_T(output_type)
             node.keywords[0].value._metadata["type"] = output_typedef
@@ -1100,9 +1105,7 @@ class RawCall(BuiltinFunctionT):
         kw = {k.arg: k.value for k in node.keywords}
 
         is_static = kw.get("is_static_call", None)
-        is_static = is_static.get_folded_value() if is_static else False
-
-        if is_static:
+        if is_static is not None and is_static.get_folded_value().value:
             return StateMutability.VIEW
 
         return StateMutability.NONPAYABLE

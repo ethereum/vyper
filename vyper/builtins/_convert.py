@@ -4,7 +4,7 @@ import math
 
 from vyper import ast as vy_ast
 from vyper.builtins._convert_bounds import fixed_to_int_clamp_bounds, int_to_fixed_clamp_bounds
-from vyper.codegen.core import (
+from vyper.codegen_legacy.core import (
     LOAD,
     IRnode,
     bytes_clamp,
@@ -23,7 +23,7 @@ from vyper.codegen.core import (
     shr,
     unwrap_location,
 )
-from vyper.codegen.expr import Expr
+from vyper.codegen_legacy.expr import Expr
 from vyper.exceptions import (
     CodegenPanic,
     CompilerPanic,
@@ -70,17 +70,26 @@ def _bytes_to_num(arg, out_typ, signed):
         if not is_bounded_length(arg.typ.maxlen):
             raise CodegenPanic("convert: unbounded bytestring type")
         _len = get_bytearray_length(arg)
-        arg = LOAD(bytes_data_ptr(arg))
-        num_zero_bits = ["mul", 8, ["sub", 32, _len]]
+        data = LOAD(bytes_data_ptr(arg))
+        if signed:
+            with _len.cache_when_complex("len") as (b1, _len):
+                num_zero_bits = ["mul", 8, ["sub", 32, _len]]
+                # when len is 0, the data word may hold stale bytes (e.g.
+                # a storage bytestring which was emptied), and sar by 256
+                # propagates its sign bit. mask it so the result is 0.
+                data = ["mul", data, ["iszero", ["iszero", _len]]]
+                ret = b1.resolve(sar(num_zero_bits, data))
+        else:
+            num_zero_bits = ["mul", 8, ["sub", 32, _len]]
+            ret = shr(num_zero_bits, data)
     elif is_bytes_m_type(arg.typ):
         num_zero_bits = 8 * (32 - arg.typ.m)
+        if signed:
+            ret = sar(num_zero_bits, arg)
+        else:
+            ret = shr(num_zero_bits, arg)
     else:  # pragma: nocover
         raise CompilerPanic("unreachable")
-
-    if signed:
-        ret = sar(num_zero_bits, arg)
-    else:
-        ret = shr(num_zero_bits, arg)
 
     annotation = (f"__intrinsic__byte_array_to_num({out_typ})",)
     return IRnode.from_list(ret, annotation=annotation)
