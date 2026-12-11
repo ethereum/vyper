@@ -68,7 +68,6 @@ from vyper.semantics.types import (
     map_void,
 )
 from vyper.semantics.types.function import (
-    BuiltinFunctionT,
     ContractFunctionT,
     MemberFunctionT,
     StateMutability,
@@ -191,7 +190,7 @@ def _emits_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool) -> bo
 
     for call in node.get_descendants(vy_ast.Call, include_self=True):
         func_t = call.func._metadata.get("type")
-        if isinstance(func_t, BuiltinFunctionT) and func_t.can_reenter_and_write(call):
+        if hasattr(func_t, "can_reenter_and_write") and func_t.can_reenter_and_write(call):
             return True
         elif include_unchecked and isinstance(func_t, ContractFunctionT):
             if func_t.is_constructor or func_t.is_abstract:
@@ -1431,12 +1430,8 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
                 self.visit(arg, arg_type)
         else:
             # builtin functions and interfaces
-            if self.function_analyzer and hasattr(func_type, "mutability"):
-                if isinstance(func_type, BuiltinFunctionT):
-                    mutability = func_type.get_mutability_at_call_site(node)
-                else:
-                    mutability = func_type.mutability
-                self._check_call_mutability(mutability)
+            if self.function_analyzer and hasattr(func_type, "get_mutability_at_call_site"):
+                self._check_call_mutability(func_type.get_mutability_at_call_site(node))
 
             arg_types = func_type.infer_arg_types(node, expected_return_typ=typ)  # type: ignore
             for arg, arg_type in zip(node.args, arg_types):

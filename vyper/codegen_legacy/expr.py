@@ -60,7 +60,6 @@ from vyper.semantics.types import (
 )
 from vyper.semantics.types.bytestrings import _BytestringT
 from vyper.semantics.types.function import (
-    BuiltinFunctionT,
     ContractFunctionT,
     MemberFunctionT,
     get_expr_writes_with_overrides,
@@ -684,6 +683,8 @@ class Expr:
     # Function calls
     def parse_Call(self):
         # TODO fix cyclic import
+        from vyper.builtins._signatures import BuiltinFunctionT
+
         func = self.expr.func
         func_t = func._metadata["type"]
 
@@ -759,6 +760,8 @@ class Expr:
     @classmethod
     def handle_external_call(cls, expr, context):
         # TODO fix cyclic import
+        from vyper.builtins._signatures import BuiltinFunctionT
+
         call_node = expr.value
         assert isinstance(call_node, vy_ast.Call)
 
