@@ -5,7 +5,7 @@ from typing import Iterable
 
 import vyper.ast as vy_ast
 from vyper.ast.utils import ast_to_dict
-from vyper.codegen.ir_node import IRnode
+from vyper.codegen_legacy.ir_node import IRnode
 from vyper.codegen_venom.calling_convention import pass_via_stack, returns_stack_count
 from vyper.compiler.output_bundle import SolcJSONWriter, VyperArchiveWriter
 from vyper.compiler.phases import CompilerData
@@ -15,7 +15,7 @@ from vyper.evm.assembler.symbols import resolve_symbols
 from vyper.exceptions import VyperException
 from vyper.ir import compile_ir
 from vyper.semantics.types.function import ContractFunctionT, FunctionVisibility, StateMutability
-from vyper.semantics.types.user import EventT
+from vyper.semantics.types.user import ErrorT, EventT
 from vyper.typing import StorageLayout
 from vyper.utils import OrderedSet, safe_relpath
 from vyper.warnings import ContractSizeLimit, vyper_warn
@@ -155,6 +155,15 @@ def build_interface_output(compiler_data: CompilerData) -> str:
             encoded_args = "\n    ".join(f"{name}: {typ}" for name, typ in event.arguments.items())
             out += f"event {event.name}:\n    {encoded_args if event.arguments else 'pass'}\n\n\n"
 
+    errors: OrderedSet[ErrorT] = OrderedSet(interface.errors.values())
+    errors.update(module_t.used_errors)
+
+    if len(errors) > 0:
+        out += "# Errors\n\n"
+        for error in errors:
+            encoded_args = "\n    ".join(f"{name}: {typ}" for name, typ in error.arguments.items())
+            out += f"error {error.name}:\n    {encoded_args if error.arguments else 'pass'}\n\n\n"
+
     if len(interface.functions) > 0:
         out += "# Functions\n\n"
         for func in interface.functions.values():
@@ -224,7 +233,10 @@ def build_settings_output(compiler_data: CompilerData) -> dict:
 
 def build_metadata_output(compiler_data: CompilerData) -> dict:
     # need ir info to be computed
-    _ = compiler_data.function_signatures
+    if compiler_data.settings.experimental_codegen:
+        _ = compiler_data.venom_deploytime
+    else:
+        _ = compiler_data.function_signatures
     module_t = compiler_data.annotated_vyper_module._metadata["type"]
     sigs = dict[str, ContractFunctionT]()
 
@@ -239,6 +251,14 @@ def build_metadata_output(compiler_data: CompilerData) -> dict:
             # sanity check that keys are injective with functions
             assert sigs[k] == fn_t, (k, sigs[k], fn_t)
         sigs[k] = fn_t
+
+    def _frame_info_to_dict(func_t):
+        frame_info = func_t._ir_info.frame_info
+        if frame_info is None:
+            return {}
+        ret = vars(frame_info).copy()
+        ret.pop("frame_vars", None)  # frame_var.pos might be IR, cannot serialize
+        return ret
 
     def _to_dict(func_t):
         ret = vars(func_t).copy()
@@ -257,8 +277,7 @@ def build_metadata_output(compiler_data: CompilerData) -> dict:
             args = ret[attr]
             ret[attr] = {arg.name: str(arg.typ) for arg in args}
 
-        ret["frame_info"] = vars(func_t._ir_info.frame_info).copy()
-        del ret["frame_info"]["frame_vars"]  # frame_var.pos might be IR, cannot serialize
+        ret["frame_info"] = _frame_info_to_dict(func_t)
 
         ret["module_path"] = safe_relpath(func_t.decl_node.module_node.resolved_path)
         ret["source_id"] = func_t.decl_node.module_node.source_id
@@ -305,7 +324,10 @@ def build_method_identifiers_output(compiler_data: CompilerData) -> dict:
 def build_abi_output(compiler_data: CompilerData) -> list:
     module_t = compiler_data.annotated_vyper_module._metadata["type"]
     if not compiler_data.annotated_vyper_module.is_interface:
-        _ = compiler_data.ir_runtime  # ensure _ir_info is generated
+        if compiler_data.settings.experimental_codegen:
+            _ = compiler_data.venom_runtime  # ensure _ir_info is generated
+        else:
+            _ = compiler_data.ir_runtime  # ensure _ir_info is generated
 
     abi = module_t.to_toplevel_abi_dict()
     if module_t.init_function:

@@ -199,7 +199,7 @@ class FilesystemInputBundle(InputBundle):
 
     def _load_from_path(self, resolved_path: Path, original_path: Path) -> CompilerInput:
         try:
-            with resolved_path.open() as f:
+            with resolved_path.open(encoding="utf-8") as f:
                 code = f.read()
         except (FileNotFoundError, NotADirectoryError):
             raise _NotFound(resolved_path)

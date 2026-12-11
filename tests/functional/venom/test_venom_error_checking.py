@@ -1,5 +1,13 @@
+import pytest
+
 from tests.venom_utils import parse_from_basic_block
-from vyper.venom.check_venom import BasicBlockNotTerminated, VarNotDefined, find_semantic_errors
+from vyper.venom.check_venom import (
+    BasicBlockNotTerminated,
+    LogArityError,
+    UnsupportedInstruction,
+    VarNotDefined,
+    find_semantic_errors,
+)
 
 
 def test_venom_parser():
@@ -172,3 +180,85 @@ def test_venom_parser_unrechable():
 
     assert [err.var.name for err in errors] == ["%par"]
     assert [err.inst.parent.label.name for err in errors] == ["unreachable"]
+
+
+def test_venom_parser_rejects_removed_memtop():
+    code = """
+    main:
+        %ptr = memtop
+        stop
+    """
+
+    ctx = parse_from_basic_block(code)
+    errors = find_semantic_errors(ctx)
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], UnsupportedInstruction)
+
+
+def _log_code(topics: list[str], count: str) -> str:
+    # text operand order is `log offset, size, topic0, ..., topic_count`
+    operands = ", ".join(["%off", "%sz", *topics, count])
+    return f"""
+    main:
+        %off = source
+        %sz = 32
+        %t0 = 0xaa
+        %t1 = 0xbb
+        %t2 = 0xcc
+        %t3 = 0xdd
+        %t4 = 0xee
+        %c = source
+        log {operands}
+        sink %off, %sz, %t0, %t1, %t2, %t3, %t4, %c
+    """
+
+
+_TOPICS = ["%t0", "%t1", "%t2", "%t3", "%t4"]
+
+
+@pytest.mark.parametrize("n", range(5))
+def test_venom_log_arity_ok(n):
+    ctx = parse_from_basic_block(_log_code(_TOPICS[:n], str(n)))
+    assert find_semantic_errors(ctx) == []
+
+
+# GH issue 5402: the assembler trusts the topic count to pick LOG0..LOG4, so
+# a count that does not match the topic operands must be rejected
+@pytest.mark.parametrize(
+    "n_topics,count",
+    [
+        (1, "2"),  # too few topics (the issue's example)
+        (0, "1"),
+        (3, "4"),
+        (1, "0"),  # too many topics
+        (2, "1"),
+        (4, "3"),
+        (5, "4"),
+        (5, "5"),  # count out of range
+    ],
+)
+def test_venom_log_arity_mismatch(n_topics, count):
+    ctx = parse_from_basic_block(_log_code(_TOPICS[:n_topics], count))
+    errors = find_semantic_errors(ctx)
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], LogArityError)
+
+
+@pytest.mark.parametrize(
+    "log_inst",
+    [
+        "log %off, %sz, %t0, %c",  # non-literal count
+        "log",
+        "log %off, -1",  # negative count (2 operands == -1 + 3)
+        "%x = log %off, %sz, 0",  # log has no output
+    ],
+)
+def test_venom_log_malformed(log_inst):
+    code = _log_code([], "0").replace("log %off, %sz, 0", log_inst)
+    ctx = parse_from_basic_block(code)
+    errors = find_semantic_errors(ctx)
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], LogArityError)

@@ -7,6 +7,7 @@ import pytest
 
 from tests.utils import check_precompile_asserts, decimal_to_int
 from vyper.compiler import compile_code
+from vyper.compiler.settings import OptimizationLevel
 from vyper.evm.opcodes import version_check
 from vyper.exceptions import (
     ArgumentException,
@@ -16,6 +17,7 @@ from vyper.exceptions import (
     OverflowException,
     StateAccessViolation,
     TypeMismatch,
+    UnknownAttribute,
 )
 
 
@@ -233,6 +235,20 @@ def uoo(inp: DynArray[Foobar, 2]) -> DynArray[DynArray[Foobar, 2], 2]:
     assert c.uoo([1, 2]) == [[1, 2], [2, 1]]
 
     print("Passed list output tests")
+
+
+def test_nested_dynarray_empty_and_flag_literal(get_contract):
+    code = """
+flag Foo:
+    Member1
+
+@external
+def foo() -> DynArray[DynArray[Foo, 5], 5]:
+    tmp: DynArray[DynArray[Foo, 5], 5] = [[], [Foo.Member1]]
+    return tmp
+    """
+    c = get_contract(code)
+    assert c.foo() == [[], [1]]
 
 
 def test_array_accessor(get_contract):
@@ -739,6 +755,11 @@ def test_array_decimal_return3() -> DynArray[DynArray[decimal, 2], 2]:
     ]
 
 
+@pytest.mark.skip_at_optimization(
+    OptimizationLevel.O1,
+    OptimizationLevel.NONE,
+    reason="the test contract depends on optimizer code-size reduction",
+)
 def test_mult_list(get_contract):
     code = """
 nest3: DynArray[DynArray[DynArray[uint256, 2], 2], 2]
@@ -1295,6 +1316,1226 @@ flag Foobar:
         assert c.foo(test_data) == expected_result
 
 
+def test_guarded_pop_after_clear(get_contract):
+    # the array is known to be empty, so the guarded pop never runs.
+    # this used to fail to compile with a StaticAssertionException
+    # raised for the pop in the dead branch
+    code = """
+d: DynArray[uint256, 2]
+
+@external
+def foo() -> uint256:
+    self.d = []
+    if len(self.d) != 0:
+        return self.d.pop()
+    return 7
+    """
+    c = get_contract(code)
+    assert c.foo() == 7
+
+
+extend_tests = [
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    self.my_array.extend(xs)
+    return self.my_array
+    """,
+        lambda xs: xs,
+    ),
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    self.my_array.extend(xs)
+    for x: uint256 in xs:
+        self.my_array.pop()
+    return self.my_array
+    """,
+        lambda xs: [],
+    ),
+    # check order of evaluation.
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> (DynArray[uint256, 5], uint256):
+    self.my_array.extend(xs)
+    return self.my_array, self.my_array.pop()
+    """,
+        lambda xs: None if len(xs) == 0 else (xs, xs[-1]),
+    ),
+    # check order of evaluation.
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> (uint256, DynArray[uint256, 5]):
+    self.my_array.extend(xs)
+    return self.my_array.pop(), self.my_array
+    """,
+        lambda xs: None if len(xs) == 0 else (xs[-1], xs[:-1]),
+    ),
+    # test memory arrays
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = []
+    ys.extend(xs)
+    return ys
+    """,
+        lambda xs: xs,
+    ),
+    # pop to 0 elems
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = []
+    ys.extend(xs)
+    for x: uint256 in xs:
+        ys.pop()
+    return ys
+    """,
+        lambda xs: [],
+    ),
+    # check underflow
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = []
+    ys.extend(xs)
+    for x: uint256 in xs:
+        ys.pop()
+    ys.pop()  # fail
+    return ys
+    """,
+        lambda xs: None,
+    ),
+    # extend a nonempty dst; covers empty src (test_data == []) and the
+    # capacity clamp (None sentinel) in one case
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = [1, 2]
+    ys.extend(xs)
+    return ys
+    """,
+        lambda xs: [1, 2] + xs if len(xs) <= 3 else None,
+    ),
+    # empty list literal src (`Never` element type; interpolation fills it
+    # with the dst element type in local analysis)
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = [1, 2]
+    ys.extend([])
+    ys.extend(xs)
+    return ys
+    """,
+        lambda xs: [1, 2] + xs if len(xs) <= 3 else None,
+    ),
+    # nonempty list literal src
+    (
+        """
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    ys: DynArray[uint256, 5] = [1, 2]
+    ys.extend([3, 4])
+    ys.extend(xs)
+    return ys
+    """,
+        lambda xs: [1, 2, 3, 4] + xs if len(xs) <= 1 else None,
+    ),
+    # list literal src into storage dst
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    self.my_array = [1]
+    self.my_array.extend([2, 3])
+    self.my_array.extend(xs)
+    return self.my_array
+    """,
+        lambda xs: [1, 2, 3] + xs if len(xs) <= 2 else None,
+    ),
+    # smaller-capacity src into larger-capacity dst
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    self.my_array = [1, 2]
+    zs: DynArray[uint256, 3] = [3]
+    self.my_array.extend(zs)
+    self.my_array.extend(xs)
+    return self.my_array
+    """,
+        lambda xs: [1, 2, 3] + xs if len(xs) <= 2 else None,
+    ),
+]
+
+
+@pytest.mark.parametrize("code,check_result", extend_tests)
+@pytest.mark.parametrize("test_data", [[1, 2, 3, 4, 5][:i] for i in range(6)])
+def test_extend(get_contract, tx_failed, code, check_result, test_data):
+    c = get_contract(code)
+    expected_result = check_result(test_data)
+    if expected_result is None:
+        # None is sentinel to indicate txn should revert
+        with tx_failed():
+            c.foo(test_data)
+    else:
+        assert c.foo(test_data) == expected_result
+
+
+# cases whose outcome does not depend on the input run once, instead of under
+# the input-length parametrization of `test_extend`
+extend_fixed_tests = [
+    # nested empty list literal src (`Never` is below the top level of the
+    # inferred literal type; interpolation fills it with the dst element type)
+    (
+        """
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    ys: DynArray[DynArray[uint256, 3], 3] = []
+    ys.extend([[]])
+    return ys
+    """,
+        [[]],
+    ),
+    # `Never` nested under a fixed-size array: interpolation recurses through
+    # SArrayT elements too, not just DynArrayT elements
+    (
+        """
+@external
+def foo() -> DynArray[DynArray[uint256, 3][2], 3]:
+    ys: DynArray[DynArray[uint256, 3][2], 3] = []
+    ys.extend([[[], []]])
+    return ys
+    """,
+        [[[], []]],
+    ),
+    # widening element type src (memory dst): the staging buffer re-lays
+    # the elements out at the dst stride (Bytes[2] -> Bytes[64] changes
+    # the stride from 64 to 96 bytes)
+    (
+        """
+@external
+def foo() -> DynArray[Bytes[64], 3]:
+    src: DynArray[Bytes[2], 2] = [b"a", b"b"]
+    dst: DynArray[Bytes[64], 3] = []
+    dst.extend(src)
+    return dst
+    """,
+        [b"a", b"b"],
+    ),
+    # widening element type src (storage dst)
+    (
+        """
+my_array: DynArray[Bytes[64], 3]
+
+@external
+def foo() -> DynArray[Bytes[64], 3]:
+    src: DynArray[Bytes[2], 2] = [b"c", b"d"]
+    self.my_array = []
+    self.my_array.extend(src)
+    return self.my_array
+    """,
+        [b"c", b"d"],
+    ),
+    # list literal src into memory dst; the literal's length alone exceeds the
+    # dst capacity, which is not rejected at compile time but reverts at runtime
+    (
+        """
+@external
+def foo() -> DynArray[uint256, 1]:
+    a: DynArray[uint256, 1] = []
+    a.extend([1, 2])
+    return a
+    """,
+        None,
+    ),
+    # boundary: list literal src exactly fills the dst capacity
+    (
+        """
+@external
+def foo() -> DynArray[uint256, 2]:
+    a: DynArray[uint256, 2] = []
+    a.extend([1, 2])
+    return a
+    """,
+        [1, 2],
+    ),
+    # self-aliasing (memory)
+    (
+        """
+@external
+def foo() -> DynArray[uint256, 6]:
+    ys: DynArray[uint256, 6] = [1, 2, 3]
+    ys.extend(ys)
+    return ys
+    """,
+        [1, 2, 3, 1, 2, 3],
+    ),
+    # self-aliasing (storage)
+    (
+        """
+my_array: DynArray[uint256, 6]
+@external
+def foo() -> DynArray[uint256, 6]:
+    self.my_array = [1, 2, 3]
+    self.my_array.extend(self.my_array)
+    return self.my_array
+    """,
+        [1, 2, 3, 1, 2, 3],
+    ),
+    # `empty()` src of larger capacity than the dst
+    (
+        """
+@external
+def foo() -> DynArray[uint256, 3]:
+    x: DynArray[uint256, 3] = [1, 2, 3]
+    x.extend(empty(DynArray[uint256, 10]))
+    return x
+    """,
+        [1, 2, 3],
+    ),
+    # struct elements, src of larger capacity than the dst; second element
+    # fits the dst capacity
+    (
+        """
+struct Foo:
+    x: uint256
+
+my_array: DynArray[Foo, 2]
+@external
+def foo() -> DynArray[Foo, 2]:
+    self.my_array = [Foo(x=1)]
+    fs: DynArray[Foo, 5] = [Foo(x=2)]
+    self.my_array.extend(fs)
+    return self.my_array
+    """,
+        [(1,), (2,)],
+    ),
+    # struct elements, src of larger capacity than the dst; dst capacity
+    # exceeded
+    (
+        """
+struct Foo:
+    x: uint256
+
+my_array: DynArray[Foo, 2]
+@external
+def foo() -> DynArray[Foo, 2]:
+    self.my_array = [Foo(x=1)]
+    fs: DynArray[Foo, 5] = [Foo(x=2), Foo(x=3)]
+    self.my_array.extend(fs)
+    return self.my_array
+    """,
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize("code,expected", extend_fixed_tests)
+def test_extend_fixed(get_contract, tx_failed, code, expected):
+    c = get_contract(code)
+    if expected is None:
+        # None is sentinel to indicate txn should revert
+        with tx_failed():
+            c.foo()
+    else:
+        assert c.foo() == expected
+
+
+transient_extend_tests = [
+    (
+        """
+my_array: transient(DynArray[uint256, 5])
+@external
+def foo(xs: DynArray[uint256, 5]) -> DynArray[uint256, 5]:
+    self.my_array.extend(xs)
+    return self.my_array
+    """,
+        lambda xs: xs,
+    )
+]
+
+
+@pytest.mark.requires_evm_version("cancun")
+@pytest.mark.parametrize("code,check_result", transient_extend_tests)
+@pytest.mark.parametrize("test_data", [[1, 2, 3, 4, 5][:i] for i in range(6)])
+def test_extend_transient(get_contract, tx_failed, code, check_result, test_data):
+    c = get_contract(code)
+    expected_result = check_result(test_data)
+    if expected_result is None:
+        # None is sentinel to indicate txn should revert
+        with tx_failed():
+            c.foo(test_data)
+    else:
+        assert c.foo(test_data) == expected_result
+
+
+transient_extend_fixed_tests = [
+    # complex (multi-word) elements
+    (
+        """
+my_array: transient(DynArray[Bytes[32], 3])
+@external
+def foo() -> DynArray[Bytes[32], 3]:
+    self.my_array = [b"a"]
+    bs: DynArray[Bytes[32], 2] = [b"b", b"c"]
+    self.my_array.extend(bs)
+    return self.my_array
+    """,
+        [b"a", b"b", b"c"],
+    ),
+    # self-aliasing
+    (
+        """
+my_array: transient(DynArray[uint256, 6])
+@external
+def foo() -> DynArray[uint256, 6]:
+    self.my_array = [1, 2, 3]
+    self.my_array.extend(self.my_array)
+    return self.my_array
+    """,
+        [1, 2, 3, 1, 2, 3],
+    ),
+]
+
+
+@pytest.mark.requires_evm_version("cancun")
+@pytest.mark.parametrize("code,expected", transient_extend_fixed_tests)
+def test_extend_transient_fixed(get_contract, code, expected):
+    c = get_contract(code)
+    assert c.foo() == expected
+
+
+def test_extend_storage_src(get_contract):
+    # distinct storage variables: no staging copy, storage->storage elements
+    code = """
+a: DynArray[uint256, 5]
+b: DynArray[uint256, 5]
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.a = [1]
+    self.b = [2, 3]
+    self.a.extend(self.b)
+    return self.a
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+
+
+def test_extend_storage_src_memory_dst(get_contract):
+    # storage source into a memory receiver: the src is read out of storage
+    # (and re-laid out for wider elements) before the memory copy
+    code = """
+a: DynArray[uint256, 5]
+w: DynArray[Bytes[2], 2]
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.a = [2, 3]
+    ys: DynArray[uint256, 5] = [1]
+    ys.extend(self.a)
+    return ys
+
+@external
+def widen() -> DynArray[Bytes[64], 3]:
+    self.w = [b"a", b"b"]
+    ys: DynArray[Bytes[64], 3] = []
+    ys.extend(self.w)
+    return ys
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+    assert c.widen() == [b"a", b"b"]
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_transient_src_memory_dst(get_contract):
+    code = """
+t: transient(DynArray[uint256, 5])
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.t = [2, 3]
+    ys: DynArray[uint256, 5] = [1]
+    ys.extend(self.t)
+    return ys
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+
+
+def test_extend_nested_empty_literal_over_capacity(get_contract, tx_failed):
+    # the source length is not part of extend's static contract, even when
+    # the element types are only known from the dst (`Never` in the
+    # inferred type): the fallback borrows the dst element type but keeps
+    # the source's own length, so over-capacity reverts at runtime like
+    # every other source form
+    code = """
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 1]:
+    a: DynArray[DynArray[uint256, 3], 1] = []
+    a.extend([[], []])
+    return a
+    """
+    c = get_contract(code)
+    with tx_failed():
+        c.foo()
+
+
+def test_extend_empty_literal_ternary(get_contract, tx_failed):
+    # ternary of empty literals: the runtime length depends on the branch
+    # taken, so the capacity check must stay a runtime check - one arm
+    # fits the dst, the other reverts
+    code = """
+@external
+def foo(flag: bool) -> DynArray[DynArray[uint256, 3], 1]:
+    dst: DynArray[DynArray[uint256, 3], 1] = []
+    dst.extend([[], []] if flag else [[]])
+    return dst
+    """
+    c = get_contract(code)
+    assert c.foo(False) == [[]]
+    with tx_failed():
+        c.foo(True)
+
+
+def test_extend_multiple_nested_empty_literals(get_contract, tx_failed):
+    # all leaves are empty literals, so the inferred source type is
+    # Never-shaped at every level (DynArray[DynArray[DynArray[Never, 0], 2], 3]);
+    # the fallback replaces the element type with the dst's
+    # (DynArray[DynArray[uint256, 2], 2]) while keeping the literal's own
+    # lengths. the copy must preserve the per-level lengths (2/1/0) and the
+    # copied empties must behave as full-capacity arrays of the replaced
+    # subtype - appends up to the dst subtype capacities must succeed.
+    code = """
+rows: DynArray[DynArray[DynArray[uint256, 2], 2], 3]
+
+@external
+def foo() -> DynArray[DynArray[DynArray[uint256, 2], 2], 3]:
+    x: DynArray[DynArray[DynArray[uint256, 2], 2], 3] = []
+    x.extend([[[], []], [[]], []])
+    x[0][0].append(7)
+    x[0][0].append(8)
+    x[1].append([9])
+    return x
+
+@external
+def bar() -> DynArray[DynArray[DynArray[uint256, 2], 2], 3]:
+    self.rows = []
+    self.rows.extend([[[], []], [[]], []])
+    self.rows[2].append([1, 2])
+    return self.rows
+
+@external
+def baz():
+    x: DynArray[DynArray[DynArray[uint256, 2], 2], 2] = [[[]]]
+    # the literal is longer than the dst capacity, so this only compiles
+    # because the repaired type keeps the literal's length 3; the capacity
+    # check reverts at runtime (1 + 3 > 2)
+    x.extend([[[], []], [[]], []])
+    """
+    c = get_contract(code)
+    assert c.foo() == [[[7, 8], []], [[], [9]], []]
+    assert c.bar() == [[[], []], [[]], [[1, 2]]]
+    with tx_failed():
+        c.baz()
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_transient_src(get_contract):
+    code = """
+a: DynArray[uint256, 5]
+b: transient(DynArray[uint256, 5])
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.a = [1]
+    self.b = [2, 3]
+    self.a.extend(self.b)
+    return self.a
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_transient_dst_storage_src(get_contract):
+    code = """
+a: transient(DynArray[uint256, 5])
+b: DynArray[uint256, 5]
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    self.a = [1]
+    self.b = [2, 3]
+    self.a.extend(self.b)
+    return self.a
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2, 3]
+
+
+def test_extend_nested_storage_receiver(get_contract, tx_failed):
+    # receiver inside a storage DynArray: word-scaled slot arithmetic
+    code = """
+rows: DynArray[DynArray[uint256, 3], 3]
+
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6])
+    return self.rows
+
+@external
+def bar():
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6, 9])  # 1 + 3 exceeds the row capacity
+    """
+    c = get_contract(code)
+    assert c.foo() == [[1], [2, 5, 6]]
+    with tx_failed():
+        c.bar()
+
+
+def test_extend_sibling_row(get_contract):
+    # src and receiver are distinct rows of the same array: a partial
+    # overlap (same base, disjoint offsets), the case the conservative
+    # staging guard exists for. the src row must stay intact.
+    code = """
+rows: DynArray[DynArray[uint256, 3], 3]
+
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    self.rows = [[1], [2, 3]]
+    self.rows[0].extend(self.rows[1])
+    return self.rows
+
+@external
+def bar() -> DynArray[DynArray[uint256, 3], 3]:
+    rows: DynArray[DynArray[uint256, 3], 3] = [[1], [2, 3]]
+    rows[0].extend(rows[1])
+    return rows
+    """
+    c = get_contract(code)
+    assert c.foo() == [[1, 2, 3], [2, 3]]
+    assert c.bar() == [[1, 2, 3], [2, 3]]
+
+
+def test_extend_mapping_and_struct_receivers(get_contract):
+    code = """
+struct Row:
+    arr: DynArray[uint256, 3]
+
+m: HashMap[uint256, DynArray[uint256, 3]]
+s: Row
+
+@external
+def foo() -> (DynArray[uint256, 3], DynArray[uint256, 3]):
+    self.m[7] = [1]
+    self.m[7].extend([2, 3])
+    self.s.arr = [4]
+    self.s.arr.extend([5, 6])
+    return self.m[7], self.s.arr
+    """
+    c = get_contract(code)
+    assert c.foo() == ([1, 2, 3], [4, 5, 6])
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_transient_over_capacity(get_contract, tx_failed):
+    # the capacity assert must fire for transient receivers as well
+    code = """
+my_array: transient(DynArray[uint256, 2])
+
+@external
+def foo() -> DynArray[uint256, 2]:
+    self.my_array = [1]
+    self.my_array.extend([2])
+    return self.my_array
+
+@external
+def bar():
+    self.my_array = [1]
+    self.my_array.extend([2, 3])  # 1 + 2 exceeds the capacity of 2
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2]
+    with tx_failed():
+        c.bar()
+
+
+@pytest.mark.requires_evm_version("cancun")
+def test_extend_nested_transient_receiver(get_contract, tx_failed):
+    # receiver inside a transient DynArray: word-scaled slot arithmetic with
+    # tstore, the transient analogue of test_extend_nested_storage_receiver
+    code = """
+rows: transient(DynArray[DynArray[uint256, 3], 3])
+
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6])
+    return self.rows
+
+@external
+def bar():
+    self.rows = [[1], [2]]
+    self.rows[1].extend([5, 6, 9])  # 1 + 3 exceeds the row capacity
+    """
+    c = get_contract(code)
+    assert c.foo() == [[1], [2, 5, 6]]
+    with tx_failed():
+        c.bar()
+
+
+invalid_extend = [
+    (
+        """
+@external
+def foo() -> DynArray[uint256, 3]:
+    x: DynArray[uint256, 3] = []
+    y: DynArray[int128, 2] = [1, 2]
+    x.extend(y)
+    return x
+    """,
+        TypeMismatch,  # value type mismatch
+    ),
+    (
+        """
+@external
+def foo():
+    x: DynArray[uint256, 3] = []
+    x.extend()
+    """,
+        ArgumentException,
+    ),
+    (
+        """
+@external
+def foo():
+    x: DynArray[uint256, 3] = []
+    x.extend([1], [2])
+    """,
+        ArgumentException,
+    ),
+    (
+        """
+@external
+def foo(x: DynArray[uint256, 3]) -> DynArray[uint256, 3]:
+    x.extend([1])
+    return x
+    """,
+        ImmutableViolation,  # calldata receiver
+    ),
+    (
+        """
+foo: DynArray[uint256, 3]
+@external
+@view
+def bar() -> DynArray[uint256, 3]:
+    self.foo.extend([1])
+    return self.foo
+        """,
+        StateAccessViolation,  # @view receiver
+    ),
+]
+
+
+@pytest.mark.parametrize("code,exception_type", invalid_extend)
+def test_invalid_extend(get_contract, assert_compile_failed, code, exception_type):
+    assert_compile_failed(lambda: get_contract(code), exception_type)
+
+
+def test_extend_unbounded_receiver(make_input_bundle):
+    # `extend` exists only on bounded DynArrays; an unbounded receiver from a
+    # staticcall has no concrete capacity to check against.
+    ifoo_code = """
+@view
+def bar() -> DynArray[uint256, ...]:
+    ...
+"""
+
+    input_bundle = make_input_bundle({"foo.vyi": ifoo_code})
+
+    code = """
+import foo as Foo
+
+@external
+def foo() -> DynArray[uint256, 5]:
+    x: Foo = Foo(0x1234567890123456789012345678901234567890)
+    arr: DynArray[uint256, 5] = []
+    x.bar().extend([1])
+    return arr
+"""
+
+    with pytest.raises(UnknownAttribute) as exc_info:
+        compile_code(code, input_bundle=input_bundle)
+    assert "concrete length" in exc_info.value.message
+    assert "x.bar()" in exc_info.value.message
+
+
+def test_extend_wildcard_return_runtime(make_input_bundle, get_contract, tx_failed):
+    # the wildcard interface return is decoded against the dst capacity
+    # (the only concrete length at the call site); a callee returning
+    # more than the dst capacity must revert, not overflow the buffer
+    ifoo_code = """
+@view
+def bar() -> DynArray[uint256, ...]:
+    ...
+"""
+
+    short_impl = """
+@view
+@external
+def bar() -> DynArray[uint256, 10]:
+    return [1, 2, 3]
+"""
+
+    long_impl = """
+@view
+@external
+def bar() -> DynArray[uint256, 10]:
+    return [1, 2, 3, 4, 5, 6, 7, 8, 9]
+"""
+
+    caller_code = """
+import foo as Foo
+
+my_array: DynArray[uint256, 5]
+
+@external
+def extend_from(x: address) -> DynArray[uint256, 5]:
+    y: Foo = Foo(x)
+    self.my_array = [1]
+    self.my_array.extend(staticcall y.bar())
+    return self.my_array
+"""
+
+    input_bundle = make_input_bundle({"foo.vyi": ifoo_code})
+    short_c = get_contract(short_impl, input_bundle=input_bundle)
+    long_c = get_contract(long_impl, input_bundle=input_bundle)
+    c = get_contract(caller_code, input_bundle=input_bundle)
+
+    assert c.extend_from(short_c.address) == [1, 1, 2, 3]
+    with tx_failed():
+        c.extend_from(long_c.address)
+
+
+def test_extend_wildcard_element_return_runtime(make_input_bundle, get_contract, tx_failed):
+    # wildcard inside the element type with a concrete outer bound: the
+    # fallback interpolates the candidate (dst element type fills the
+    # inner wildcard, the declared outer bound of 3 is kept) instead of
+    # borrowing the dst capacity, which would trip the return
+    # specialization sanity check when the dst capacity exceeds the
+    # declared outer bound. all three capacity relations are covered:
+    # greater (5), equal (3, the boundary of the subtype check against
+    # the declared return), and smaller (2, length checked at runtime).
+    ifoo_code = """
+@view
+def bar() -> DynArray[DynArray[uint256, ...], 3]:
+    ...
+"""
+
+    impl = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 2], 3]:
+    return [[1, 2], [3]]
+"""
+
+    impl_long_inner = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 3], 3]:
+    return [[1, 2, 3]]
+"""
+
+    caller_code = """
+import foo as Foo
+
+a: DynArray[DynArray[uint256, 2], 5]
+
+@external
+def go(x: address) -> DynArray[DynArray[uint256, 2], 5]:
+    self.a = [[9]]
+    self.a.extend(staticcall Foo(x).bar())
+    return self.a
+"""
+
+    # dst capacity (2) smaller than the declared outer bound (3): the
+    # interpolated type keeps the declared bound, so this compiles and the
+    # capacity check happens at runtime
+    small_caller_code = """
+import foo as Foo
+
+a: DynArray[DynArray[uint256, 2], 2]
+
+@external
+def go(x: address) -> DynArray[DynArray[uint256, 2], 2]:
+    self.a.extend(staticcall Foo(x).bar())
+    return self.a
+"""
+
+    # dst capacity equal to the declared outer bound
+    eq_caller_code = """
+import foo as Foo
+
+a: DynArray[DynArray[uint256, 2], 3]
+
+@external
+def go(x: address) -> DynArray[DynArray[uint256, 2], 3]:
+    self.a = [[9]]
+    self.a.extend(staticcall Foo(x).bar())
+    return self.a
+"""
+
+    input_bundle = make_input_bundle({"foo.vyi": ifoo_code})
+    impl_c = get_contract(impl, input_bundle=input_bundle)
+    long_inner_c = get_contract(impl_long_inner, input_bundle=input_bundle)
+
+    c = get_contract(caller_code, input_bundle=input_bundle)
+    assert c.go(impl_c.address) == [[9], [1, 2], [3]]
+    with tx_failed():
+        # inner array longer than the dst element capacity: decode clamp
+        c.go(long_inner_c.address)
+
+    small_c = get_contract(small_caller_code, input_bundle=input_bundle)
+    assert small_c.go(impl_c.address) == [[1, 2], [3]]
+    with tx_failed():
+        # 2 + 2 exceeds the dst capacity of 2
+        small_c.go(impl_c.address)
+
+    eq_c = get_contract(eq_caller_code, input_bundle=input_bundle)
+    # 1 + 2 fits the capacity of 3 exactly
+    assert eq_c.go(impl_c.address) == [[9], [1, 2], [3]]
+
+
+def test_extend_deep_wildcard_return_runtime(make_input_bundle, get_contract, tx_failed):
+    # wildcards at both levels: the candidate has no concrete length at the
+    # top level, so the fallback specializes the whole return against the
+    # dst type (borrowing the dst capacity at both levels, unlike the
+    # element-wildcard case above, which keeps the declared outer bound).
+    # a callee return longer than the dst at either level reverts at decode.
+    ifoo_code = """
+@view
+def bar() -> DynArray[DynArray[uint256, ...], ...]:
+    ...
+"""
+
+    impl = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 2], 2]:
+    return [[1, 2], [3]]
+"""
+
+    impl_long_outer = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 2], 4]:
+    return [[1], [2], [3], [4]]
+"""
+
+    impl_long_inner = """
+@view
+@external
+def bar() -> DynArray[DynArray[uint256, 3], 2]:
+    return [[1, 2, 3]]
+"""
+
+    caller_code = """
+import foo as Foo
+
+@external
+def go(x: address) -> DynArray[DynArray[uint256, 2], 3]:
+    dst: DynArray[DynArray[uint256, 2], 3] = [[9]]
+    dst.extend(staticcall Foo(x).bar())
+    return dst
+"""
+
+    input_bundle = make_input_bundle({"foo.vyi": ifoo_code})
+    impl_c = get_contract(impl, input_bundle=input_bundle)
+    long_outer_c = get_contract(impl_long_outer, input_bundle=input_bundle)
+    long_inner_c = get_contract(impl_long_inner, input_bundle=input_bundle)
+    c = get_contract(caller_code, input_bundle=input_bundle)
+
+    assert c.go(impl_c.address) == [[9], [1, 2], [3]]
+    with tx_failed():
+        # 4 elements exceed the dst capacity of 3: decode clamp
+        c.go(long_outer_c.address)
+    with tx_failed():
+        # inner array longer than the dst element capacity: decode clamp
+        c.go(long_inner_c.address)
+
+
+# `extend` accepts a DynArray of any length, so long as the value type is
+# identical; the capacity check happens at runtime.
+longer_src_extend_tests = [
+    (
+        """
+my_array: DynArray[uint256, 5]
+@external
+def foo(xs: DynArray[uint256, 6]) -> DynArray[uint256, 5]:
+    self.my_array = [1]
+    self.my_array.extend(xs)
+    return self.my_array
+    """,
+        lambda xs: [1] + xs if len(xs) <= 4 else None,
+    ),
+    (
+        """
+@external
+def foo(y: DynArray[uint256, 4]) -> DynArray[uint256, 3]:
+    x: DynArray[uint256, 3] = []
+    x.extend(y)
+    return x
+    """,
+        lambda y: y if len(y) <= 3 else None,
+    ),
+]
+
+
+@pytest.mark.parametrize("code,check_result", longer_src_extend_tests)
+@pytest.mark.parametrize("test_data", [[1, 2, 3, 4, 5, 6][:i] for i in range(7)])
+def test_extend_longer_src(get_contract, tx_failed, code, check_result, test_data):
+    c = get_contract(code)
+    expected_result = check_result(test_data)
+    if expected_result is None:
+        # None is sentinel to indicate txn should revert
+        with tx_failed():
+            c.foo(test_data)
+    else:
+        assert c.foo(test_data) == expected_result
+
+
+def test_extend_nested_runtime_index(get_contract):
+    # the receiver passes through a DynArray element and the index expression
+    # (`x[0][1].pop()`) resizes an array the receiver derives from, so the
+    # receiver pointer can go stale while the index is evaluated. like
+    # append/pop, this must not compile: extend would otherwise write into an
+    # rvalue snapshot and silently drop the write.
+    code = """
+@external
+def foo() -> DynArray[DynArray[DynArray[uint256, 3], 3], 3]:
+    x: DynArray[DynArray[DynArray[uint256, 3], 3], 3] = [[[7, 3], [8, 1]]]
+    x[0][x[0][1].pop()].extend([5])
+    return x
+    """
+
+    with pytest.raises(CompilerPanic):
+        get_contract(code)
+
+
+def test_extend_popped_row(get_contract, tx_failed):
+    # `rows.pop()` shrinks `rows` while it is being used to derive the
+    # receiver `rows[1]`, detaching the row the receiver points at. extending
+    # a detached row must not silently succeed: both backends re-validate the
+    # receiver's index after the argument is evaluated and revert.
+    code = """
+@external
+def foo() -> DynArray[DynArray[uint256, 3], 3]:
+    rows: DynArray[DynArray[uint256, 3], 3] = [[1], [2]]
+    rows[1].extend(rows.pop())
+    return rows
+    """
+
+    c = get_contract(code)
+    with tx_failed():
+        c.foo()
+
+
+def test_extend_inf_src(experimental_codegen, get_contract):
+    # extend() from an unbounded source: codegen handles the runtime length,
+    # so the INF-typed arg must not be rejected by the analyzer
+    if not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
+    code = """
+@external
+def foo() -> DynArray[uint256, 3]:
+    src: DynArray[uint256, INF] = [1, 2]
+    dst: DynArray[uint256, 3] = []
+    dst.extend(src)
+    return dst
+    """
+    c = get_contract(code)
+    assert c.foo() == [1, 2]
+
+
+def test_extend_unbounded_elements(experimental_codegen, get_contract, tx_failed):
+    # elements that are unbounded sequences are pointer cells, so the dst
+    # stride is the cell size, not the element's size. a bounded-element
+    # source is converted to cells when staged; a cell source is copied flat
+    # and shares its payloads, which is sound because element payloads are
+    # never written in place (replacing an element rebinds its cell).
+    if not experimental_codegen:
+        pytest.skip("unbounded sequence types require --experimental-codegen")
+
+    code = """
+@external
+def from_literal() -> DynArray[DynArray[uint256, INF], 3]:
+    x: DynArray[DynArray[uint256, INF], 3] = [[1]]
+    x.extend([[2, 3], []])
+    return x
+
+@external
+def from_cells() -> DynArray[DynArray[uint256, INF], 3]:
+    x: DynArray[DynArray[uint256, INF], 3] = [[1]]
+    y: DynArray[DynArray[uint256, INF], 2] = [[4], [5, 6]]
+    x.extend(y)
+    y[0] = [9]  # rebinds y's cell; x keeps the payload it shares
+    return x
+
+@external
+def from_self() -> DynArray[DynArray[uint256, INF], 4]:
+    x: DynArray[DynArray[uint256, INF], 4] = [[1], [2, 3]]
+    x.extend(x)
+    return x
+
+@external
+def bytestrings() -> DynArray[Bytes[INF], 3]:
+    x: DynArray[Bytes[INF], 3] = [b"a"]
+    x.extend([b"bc", b""])
+    return x
+
+@external
+def over_capacity():
+    x: DynArray[DynArray[uint256, INF], 2] = [[1]]
+    x.extend([[2], [3]])  # 1 + 2 > 2
+    """
+    c = get_contract(code)
+    assert c.from_literal() == [[1], [2, 3], []]
+    assert c.from_cells() == [[1], [4], [5, 6]]
+    assert c.from_self() == [[1], [2, 3], [1], [2, 3]]
+    assert c.bytestrings() == [b"a", b"bc", b""]
+    with tx_failed():
+        c.over_capacity()
+
+
+extend_complex_tests = [
+    (
+        """
+@external
+def foo(x: {typ}) -> DynArray[{typ}, 2]:
+    ys: DynArray[{typ}, 1] = []
+    temp: DynArray[{typ}, 1] = [x]
+    ys.extend(temp)
+    return ys
+    """,
+        lambda x: [x],
+    ),
+    (
+        """
+@external
+def foo(x: {typ}) -> DynArray[{typ}, 3]:
+    ys: DynArray[{typ}, 3] = []
+    temp: DynArray[{typ}, 3] = [x]
+    ys.extend(temp)
+    ys.extend(temp)
+    ys.extend(temp)
+    return ys
+    """,
+        lambda x: [x, x, x],
+    ),
+    (
+        """
+my_array: DynArray[{typ}, 1]
+@external
+def foo(x: {typ}) -> DynArray[{typ}, 2]:
+    temp: DynArray[{typ}, 1] = [x]
+    self.my_array.extend(temp)
+    self.my_array.extend(temp)  # fail
+    return self.my_array
+    """,
+        lambda x: None,
+    ),
+    (
+        """
+my_array: DynArray[{typ}, 5]
+@external
+def foo(x: {typ}) -> (DynArray[{typ}, 5], {typ}):
+    temp: DynArray[{typ}, 1] = [x]
+    self.my_array.extend(temp)
+    return self.my_array, self.my_array.pop()
+    """,
+        lambda x: ([x], x),
+    ),
+    (
+        """
+my_array: DynArray[{typ}, 5]
+@external
+def foo(x: {typ}) -> ({typ}, DynArray[{typ}, 5]):
+    temp: DynArray[{typ}, 1] = [x]
+    self.my_array.extend(temp)
+    return self.my_array.pop(), self.my_array
+    """,
+        lambda x: (x, []),
+    ),
+]
+
+
+@pytest.mark.parametrize("code_template,check_result", extend_complex_tests)
+@pytest.mark.parametrize(
+    "subtype",
+    [
+        "uint256[3]",
+        "DynArray[uint256,3]",
+        "DynArray[uint8, 4]",
+        "Foo",
+        "DynArray[Foobar, 3]",
+        "Bytes[32]",
+    ],
+)
+def test_extend_complex(get_contract, tx_failed, code_template, check_result, subtype):
+    code = code_template.format(typ=subtype)
+    test_data = [1, 2, 3]
+    if subtype == "Foo":
+        test_data = tuple(test_data)
+        struct_def = """
+struct Foo:
+    x: uint256
+    y: uint256
+    z: uint256
+        """
+        code = struct_def + "\n" + code
+    elif subtype == "DynArray[Foobar, 3]":
+        flag_def = """
+flag Foobar:
+    FOO
+    BAR
+    BAZ
+        """
+        code = flag_def + "\n" + code
+        test_data = [2 ** (i - 1) for i in test_data]
+    elif subtype == "Bytes[32]":
+        test_data = b"123"
+
+    c = get_contract(code)
+    expected_result = check_result(test_data)
+    if expected_result is None:
+        # None is sentinel to indicate txn should revert
+        with tx_failed():
+            c.foo(test_data)
+    else:
+        assert c.foo(test_data) == expected_result
+
+
 def test_so_many_things_you_should_never_do(get_contract):
     code = """
 @internal
@@ -1690,8 +2931,8 @@ def __init__():
     """
     c = get_contract(code)
 
-    for i, l in enumerate([[1, 2, 3]]):
-        for j, t in enumerate(l):
+    for i, row in enumerate([[1, 2, 3]]):
+        for j, t in enumerate(row):
             assert c.my_list(i, j) == t
 
 
@@ -1892,8 +3133,7 @@ def boo() -> uint256:
     assert c.foo() == [1, 2, 3, 4]
 
 
-@pytest.mark.xfail(raises=CompilerPanic)
-def test_dangling_reference(get_contract, tx_failed):
+def test_dangling_reference(get_contract):
     code = """
 a: DynArray[DynArray[uint256, 5], 5]
 
@@ -1902,9 +3142,10 @@ def foo():
     self.a = [[1]]
     self.a.pop().append(2)
     """
-    c = get_contract(code)
-    with tx_failed():
-        c.foo()
+    with pytest.raises(ImmutableViolation) as e:
+        get_contract(code)
+
+    assert e.value.message == "Read-only expression cannot be mutated."
 
 
 def test_dynarray_append_single_field_struct_storage(get_contract):
@@ -2340,3 +3581,131 @@ def foo():
     assert len(logs) == 1
     expected = [b"\xee\xb5", b"\xee\xb5", b"\xee\xb5", b"\xee\xb5"]
     assert logs[0].args.data == expected
+
+
+def test_double_eval_pop(get_contract, experimental_codegen):
+    # GH issue #4072
+    code = """
+m: HashMap[uint256, String[33]]
+
+@external
+def foo() -> uint256:
+    x: DynArray[uint256, 16] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    self.m[x.pop()] = "Hello world"
+    return len(x)
+"""
+
+    if not experimental_codegen:
+        # legacy codegen evaluates the `pop()` twice, which emits the
+        # `pop_dynarray` unique symbol twice.
+        with pytest.raises(CompilerPanic):
+            get_contract(code)
+        return
+
+    c = get_contract(code)
+    assert c.foo() == 15
+
+
+def test_zero_length_dynarray_return_arg(get_contract):
+    code = """
+@external
+def foo(x: DynArray[uint256, 0]) -> DynArray[uint256, 0]:
+    return x
+    """
+    c = get_contract(code)
+    assert c.foo([]) == []
+
+
+def test_zero_length_dynarray_return_empty_literal(get_contract):
+    code = """
+@external
+def foo() -> DynArray[uint256, 0]:
+    return []
+    """
+    c = get_contract(code)
+    assert c.foo() == []
+
+
+def test_zero_length_dynarray_abi_encode(get_contract):
+    # the encoder elides its per-element loop at bound 0; the encoding must
+    # be unchanged - a 32 byte offset followed by a length word of 0.
+    code = """
+@external
+def foo() -> Bytes[64]:
+    return abi_encode(empty(DynArray[uint256, 0]))
+    """
+    c = get_contract(code)
+    assert c.foo() == (32).to_bytes(32, "big") + (0).to_bytes(32, "big")
+
+
+def test_zero_length_dynarray_in_membership(get_contract):
+    code = """
+@external
+def contains(x: DynArray[uint256, 0], needle: uint256) -> bool:
+    return needle in x
+
+@external
+def not_contains(x: DynArray[uint256, 0], needle: uint256) -> bool:
+    return needle not in x
+    """
+    c = get_contract(code)
+    assert c.contains([], 5) is False
+    assert c.not_contains([], 5) is True
+
+
+def test_zero_length_dynarray_cross_size_copy(get_contract):
+    code = """
+@external
+def foo(x: DynArray[uint256, 0]) -> uint256:
+    y: DynArray[uint256, 5] = x
+    return len(y)
+    """
+    c = get_contract(code)
+    assert c.foo([]) == 0
+
+
+def test_zero_length_dynarray_nested(get_contract):
+    code = """
+@external
+def foo(
+    x: DynArray[DynArray[uint256, 5], 0]
+) -> DynArray[DynArray[uint256, 5], 0]:
+    return x
+    """
+    c = get_contract(code)
+    assert c.foo([]) == []
+
+
+def test_zero_length_dynarray_invalid_length_reverts(get_contract, tx_failed):
+    # ABI encoding with length > 0 for a DynArray[..., 0] argument must
+    # be rejected by the runtime clamp.
+    code = """
+@external
+def foo(x: DynArray[uint256, 0]) -> uint256:
+    return len(x)
+    """
+    c = get_contract(code)
+    assert c.foo([]) == 0
+    with tx_failed():
+        c.foo([1])
+
+
+def test_zero_length_dynarray_extend(get_contract, tx_failed):
+    # extend on a zero-capacity receiver: an empty src is a no-op; any
+    # element exceeds the capacity and reverts at runtime
+    code = """
+@external
+def foo() -> DynArray[uint256, 0]:
+    x: DynArray[uint256, 0] = []
+    x.extend([])
+    return x
+
+@external
+def bar():
+    x: DynArray[uint256, 0] = []
+    x.extend([1])
+    """
+    c = get_contract(code)
+    assert c.foo() == []
+    with tx_failed():
+        c.bar()

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import vyper
-import vyper.codegen.ir_node as ir_node
+import vyper.codegen_legacy.ir_node as ir_node
 import vyper.evm.opcodes as evm
 from vyper.cli import vyper_json
 from vyper.cli.compile_archive import NotZipInput, compile_from_zip
@@ -146,8 +146,8 @@ def _parse_args(argv):
         "-O",
         "--optimize",
         help="Optimization level (defaults to 'gas'). Valid options: "
-        "1 (basic), 2 (gas/default), 3 (aggressive - experimental), "
-        "s (size), or legacy names: none (alias for 1), gas, codesize",
+        "1 (lowering-only IR), 2 (gas/default), 3 (aggressive - experimental), "
+        "s (size), or legacy names: none (also disables assembly optimization), gas, codesize",
         metavar="LEVEL",
         dest="optimize",
     )
@@ -319,12 +319,15 @@ def _parse_args(argv):
     if output_formats == ("archive",):
         mode = "wb"
 
+    # encoding is invalid in binary mode
+    encoding = None if "b" in mode else "utf-8"
+
     if args.output_path:
-        with open(args.output_path, mode) as f:
+        with open(args.output_path, mode, encoding=encoding) as f:
             _cli_helper(f, output_formats, compiled)
     else:
         # https://stackoverflow.com/a/54073813
-        with os.fdopen(sys.stdout.fileno(), mode, closefd=False) as f:
+        with os.fdopen(sys.stdout.fileno(), mode, encoding=encoding, closefd=False) as f:
             _cli_helper(f, output_formats, compiled)
 
 

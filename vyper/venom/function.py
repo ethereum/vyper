@@ -1,13 +1,45 @@
 from __future__ import annotations
 
 import textwrap
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from vyper.codegen.ir_node import IRnode
 from vyper.venom.basicblock import IRBasicBlock, IRLabel, IRVariable
 
 if TYPE_CHECKING:
     from vyper.venom.context import IRContext
+
+
+@dataclass(frozen=True)
+class FmpSignature:
+    """
+    Frozen FMP calling-convention shape of a function.
+
+    Written by FmpLoweringPass when it materializes the convention,
+    resealed by FmpPrunePass if the hidden FMP param is deleted, and
+    reconstructed by the parser from the function-header annotation
+    (`[fmp_lowered]` / `[fmp_lowered, fmp_publishes]`) plus the
+    `fmp_param` opcode. Once set, it is authoritative: callers augment
+    invokes against it and the post-lowering checks compare the physical
+    shape against it.
+    """
+
+    has_fmp_param: bool
+    publishes: bool
+
+    @property
+    def attrs(self) -> list[str]:
+        # the function-header annotation attributes in the Venom text format.
+        # `has_fmp_param` is not part of the annotation: it is carried
+        # syntactically by the `fmp_param` opcode.
+        attrs = ["fmp_lowered"]
+        if self.publishes:
+            attrs.append("fmp_publishes")
+        return attrs
+
+    @property
+    def annotation(self) -> str:
+        return f"[{', '.join(self.attrs)}]"
 
 
 class IRFunction:
@@ -21,14 +53,20 @@ class IRFunction:
     _basic_block_dict: dict[str, IRBasicBlock]
 
     # Internal-call metadata (excluding return_pc):
-    # - number of invoke params
     # - whether first invoke param is a memory return buffer
-    _invoke_param_count: Optional[int]
+    # - number of user-visible return values produced by invoke
+    # The user-arg count itself is syntactic: plain `param` instructions
+    # are exactly the user params (`fmp_param`/`retpc_param` name the
+    # hidden slots).
     _has_memory_return_buffer_param: Optional[bool]
+    _return_value_count: Optional[int]
 
-    # Used during code generation
-    _ast_source_stack: list[IRnode]
-    _error_msg_stack: list[Optional[str]]
+    # Frozen FMP convention shape; None until FmpLoweringPass runs.
+    _fmp_signature: Optional[FmpSignature]
+
+    # Opt-out flag for FunctionInlinerPass; set via the `[noinline]`
+    # function-header annotation.
+    noinline: bool
 
     def __init__(self, name: IRLabel, ctx: IRContext = None):
         self.ctx = ctx  # type: ignore
@@ -37,11 +75,10 @@ class IRFunction:
 
         self.last_variable = 0
 
-        self._invoke_param_count = None
         self._has_memory_return_buffer_param = None
-
-        self._ast_source_stack = []
-        self._error_msg_stack = []
+        self._return_value_count = None
+        self._fmp_signature = None
+        self.noinline = False
 
         self.append_basic_block(IRBasicBlock(name, self))
 
@@ -98,42 +135,6 @@ class IRFunction:
     def get_last_variable(self) -> str:
         return f"%{self.last_variable}"
 
-    def push_source(self, ir):
-        if isinstance(ir, IRnode):
-            self._ast_source_stack.append(ir.ast_source)
-            self._error_msg_stack.append(ir.error_msg)
-
-    def push_error_msg(self, error_msg: Optional[str]):
-        """Push an error message without changing ast_source."""
-        self._error_msg_stack.append(error_msg)
-
-    def pop_error_msg(self):
-        """Pop an error message."""
-        assert len(self._error_msg_stack) > 0, "Empty error stack"
-        self._error_msg_stack.pop()
-
-    def pop_source(self):
-        assert len(self._ast_source_stack) > 0, "Empty source stack"
-        self._ast_source_stack.pop()
-        assert len(self._error_msg_stack) > 0, "Empty error stack"
-        self._error_msg_stack.pop()
-
-    @property
-    def ast_source(self) -> Optional[IRnode]:
-        return self._ast_source_stack[-1] if len(self._ast_source_stack) > 0 else None
-
-    @property
-    def error_msg(self) -> Optional[str]:
-        return self._error_msg_stack[-1] if len(self._error_msg_stack) > 0 else None
-
-    def copy(self):
-        new = IRFunction(self.name)
-        for bb in self.get_basic_blocks():
-            new_bb = bb.copy()
-            new.append_basic_block(new_bb)
-
-        return new
-
     def as_graph(self, only_subgraph=False) -> str:
         """
         Return the function as a graphviz dot string. If only_subgraph is True, only return the
@@ -172,7 +173,17 @@ class IRFunction:
         return "\n".join(ret)
 
     def __repr__(self) -> str:
-        ret = f"function {self.name} {{\n"
+        attrs = self._fmp_signature.attrs if self._fmp_signature is not None else []
+        if self.noinline:
+            attrs.append("noinline")
+        # the end of this function's static frame, once it is known (i.e. after
+        # ConcretizeMemLocPass). Codegen places spill slots above it, and it
+        # cannot be recovered from the instruction stream, so it has to be
+        # written out for the text format to round-trip.
+        if self.ctx is not None and (eom := self.ctx.mem_allocator.fn_eom.get(self)) is not None:
+            attrs.append(f"eom={eom}")
+        annotation = f" [{', '.join(attrs)}]" if attrs else ""
+        ret = f"function {self.name}{annotation} {{\n"
         for bb in self.get_basic_blocks():
             bb_str = textwrap.indent(str(bb), "  ")
             ret += f"{bb_str}\n"

@@ -3,20 +3,39 @@ from vyper.compiler.input_bundle import BUILTIN
 from vyper.compiler.settings import get_global_settings
 from vyper.exceptions import (
     ArrayIndexException,
+    CompilerPanic,
     FeatureException,
     InstantiationException,
+    InvalidReference,
     InvalidType,
     StructureException,
     UndeclaredDefinition,
     UnknownType,
+    VyperException,
 )
 from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.namespace import get_namespace
-from vyper.semantics.types.base import TYPE_T, VyperType
-from vyper.semantics.types.infinity import INF, WILDCARD, LengthUpperBound
+from vyper.semantics.types.base import TYPE_T, BottomT, VyperType
+from vyper.semantics.types.infinity import (
+    INF,
+    WILDCARD,
+    LengthUpperBound,
+    is_unbounded_sequence_type,
+)
+from vyper.utils import POINTER_CELL_SIZE
 
 # TODO maybe this should be merged with .types/base.py
+
+
+def member_slot_size(typ: VyperType) -> int:
+    """Return the bytes a struct member or array element occupies inline in
+    its container: a pointer cell for an unbounded sequence, otherwise the
+    value.
+    """
+    if is_unbounded_sequence_type(typ):
+        return POINTER_CELL_SIZE
+    return typ.size_in_bytes
 
 
 def type_from_abi(abi_type: dict) -> VyperType:
@@ -102,6 +121,9 @@ def type_from_annotation(
         if settings and not settings.get_enable_decimals():
             raise FeatureException("decimals are not allowed unless `--enable-decimals` is set")
 
+    if isinstance(typ, BottomT):
+        raise InvalidType("`Never` is not allowed in user programs.", node)
+
     return typ
 
 
@@ -133,7 +155,7 @@ def _type_from_annotation(node: vy_ast.VyperNode) -> VyperType:
             module_or_interface = _type_from_annotation(node.value)
         elif isinstance(node.value, vy_ast.Name):
             try:
-                module_or_interface = namespace[node.value.id]  # type: ignore
+                module_or_interface = namespace[node.value.id]
             except UndeclaredDefinition:
                 raise InvalidType(err_msg, node) from None
         else:
@@ -156,7 +178,7 @@ def _type_from_annotation(node: vy_ast.VyperNode) -> VyperType:
         # maybe handle this somewhere upstream in ast validation
         raise InvalidType(err_msg, node)
 
-    if node.id not in namespace:  # type: ignore
+    if node.id not in namespace:
         hint = get_levenshtein_error_suggestions(node.node_source_code, namespace, 0.3)
         raise UnknownType(
             f"No builtin or user-defined type named '{node.node_source_code}'.", node, hint=hint
@@ -173,7 +195,11 @@ def _type_from_annotation(node: vy_ast.VyperNode) -> VyperType:
         typ_ = typ_.module_t
 
     if not isinstance(typ_, VyperType):
-        raise InvalidType(err_msg, node)
+        from vyper.semantics.analysis.base import VarInfo
+
+        if isinstance(typ_, VarInfo):
+            raise InvalidType(err_msg, node)
+        raise CompilerPanic(f"Not a type: {typ_}", node)  # pragma: no cover
 
     return typ_
 
@@ -189,9 +215,8 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
 
     Returns
     -------
-    int
-        Literal integer value.
-        In the future, will return `None` if the subscript is an Ellipsis
+    LengthUpperBound
+        Either an integer, INF or Wildcard (for `...`)
     """
     # this is imported to improve error messages
     # TODO: revisit this!
@@ -204,6 +229,7 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
             raise InvalidType("Wildcard length is only allowed in interfaces", node)
         return WILDCARD
 
+    size_expr = node
     node = node.reduced()
 
     # TODO: Maybe instead check that get_possible_types_from_node(node) is _Inf ?
@@ -215,12 +241,48 @@ def get_index_value(node: vy_ast.VyperNode) -> LengthUpperBound:
         # this gives a more accurate error in case of e.g. a typo in a constant variable name
         try:
             get_possible_types_from_node(node)
-        except StructureException:
-            # StructureException is a very broad error, better to raise InvalidType in this case
+        except (StructureException, InvalidReference):
+            # StructureException is a very broad error, better to raise InvalidType in this case.
+            # InvalidReference is raised for a parameterized type name (e.g. `Bytes[String]`),
+            # which is the same user mistake as `Bytes[uint256]` and wants the same message.
             pass
         raise InvalidType("Subscript must be a literal integer", node)
 
-    if node.value <= 0:
-        raise ArrayIndexException("Subscript must be greater than 0", node)
+    if node.value < 0:
+        raise ArrayIndexException("Subscript must be at least 0", node)
+
+    try:
+        check_size_expr(size_expr)
+    except UndeclaredDefinition:
+        # the size folded, so every name in it exists, but a module
+        # constant declared later in the module is not in the namespace
+        # until the module's declarations are loaded; the module analyzer
+        # checks the expression then.
+        deferred = size_expr.module_node._metadata.get("deferred_size_exprs")
+        if deferred is None:
+            raise
+        deferred.append(size_expr)
 
     return node.value
+
+
+def check_size_expr(node: vy_ast.VyperNode) -> None:
+    """
+    Type-check the size expression of a type annotation: it must type-check
+    as the value of an integer constant of some type. Constant folding works
+    on unbounded integers, so the folded size alone can hide an overflow in
+    an intermediate value (e.g. `(1 << 256) >> 255`).
+    """
+    from vyper.semantics.analysis.local import ExprVisitor
+    from vyper.semantics.analysis.utils import get_possible_types_from_node
+
+    # typed constants and builtins have only their own type; literals can
+    # have any integer type, e.g. `(1 - 2) + 3` checks as int256 only
+    errors = []
+    for typ in get_possible_types_from_node(node):
+        try:
+            ExprVisitor().visit(node, typ)
+            return
+        except VyperException as e:
+            errors.append(e)
+    raise errors[0]
