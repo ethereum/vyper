@@ -1,5 +1,11 @@
-import vyper.codegen.context as ctx
-from vyper.codegen.ir_node import Encoding, IRnode
+import vyper.codegen_legacy.context as ctx
+from vyper.codegen_legacy.ir_node import Encoding, IRnode
+from vyper.codegen_shared.abi_utils import (
+    calculate_type_for_external_return,
+    is_tuple_like,
+    needs_external_call_wrap,
+)
+from vyper.codegen_shared.layout import DYNAMIC_ARRAY_OVERHEAD, has_length_word
 from vyper.compiler.settings import _opt_codesize, _opt_gas, _opt_lowering_only_ir
 from vyper.evm.address_space import (
     CALLDATA,
@@ -29,14 +35,11 @@ from vyper.semantics.types import (
     VyperType,
     _BytestringT,
     is_bounded_length,
-    is_unbounded_sequence_type,
 )
 from vyper.semantics.types.shortcuts import BYTES32_T, INT256_T, UINT256_T
 from vyper.semantics.types.subscriptable import SArrayT
 from vyper.semantics.types.user import FlagT
 from vyper.utils import GAS_COPY_WORD, GAS_IDENTITY, GAS_IDENTITYWORD, ceil32
-
-DYNAMIC_ARRAY_OVERHEAD = 1
 
 
 def is_bytes_m_type(typ):
@@ -57,14 +60,6 @@ def is_decimal_type(typ):
 
 def is_flag_type(typ):
     return isinstance(typ, FlagT)
-
-
-def is_tuple_like(typ):
-    # A lot of code paths treat tuples and structs similarly
-    # so we have a convenience function to detect it
-    ret = isinstance(typ, (TupleT, StructT))
-    assert ret == hasattr(typ, "tuple_items")
-    return ret
 
 
 def is_array_like(typ):
@@ -353,7 +348,7 @@ def _dynarray_make_setter(dst, src, hi=None):
 
                 loop_body = make_setter(
                     get_element_ptr(dst, i, array_bounds_check=False),
-                    get_element_ptr(src, i, array_bounds_check=False),
+                    get_element_ptr(src, i, array_bounds_check=False, hi=hi),
                     hi=hi,
                 )
                 loop_body.annotation = f"{dst}[i] = {src}[i]"
@@ -543,6 +538,55 @@ def pop_dyn_array(darray_node, return_popped_item):
             return IRnode.from_list(b1.resolve(b2.resolve(ret)), typ=typ, location=location)
 
 
+def extend_dyn_array(dst, src, context):
+    assert isinstance(dst.typ, DArrayT)
+
+    if not is_bounded_length(dst.typ.count):
+        raise CodegenPanic("extend not yet implemented for unbounded DynArray")
+
+    ret = ["seq"]
+
+    # a list literal cannot be indexed with a runtime loop variable,
+    # force it to memory first
+    if not src.is_pointer:
+        tmp = context.new_internal_variable(src.typ)
+        ret.append(make_setter(tmp, src))
+        src = tmp
+
+    with dst.cache_when_complex("dst") as (b1, dst):
+        dst_len = get_dyn_array_count(dst)
+        dst_bound = dst.typ.count
+
+        with (
+            src.cache_when_complex("src") as (b2, src),
+            dst_len.cache_when_complex("old_dst_len") as (b3, dst_len),
+        ):
+            # the src length word must be loaded after any staging store
+            # above (the staging is in `ret`, and a `with` evaluates its
+            # value before the body), so this cache wraps only the
+            # post-staging statements instead of the whole `ret`.
+            body = ["seq"]
+            src_len = get_dyn_array_count(src)
+            with src_len.cache_when_complex("src_len") as (b4, src_len):
+                new_len = IRnode.from_list(["add", dst_len, src_len], typ=UINT256_T)
+
+                assertion = ["assert", ["le", new_len, dst_bound]]
+                body.append(IRnode.from_list(assertion, error_msg=f"{dst.typ} bounds check"))
+
+                i = IRnode.from_list(context.fresh_varname("extend_ix"), typ=UINT256_T)
+                dst_key = IRnode.from_list(["add", dst_len, i], typ=UINT256_T)
+                dst_i = get_element_ptr(dst, dst_key, array_bounds_check=False)
+                src_i = get_element_ptr(src, i, array_bounds_check=False)
+                body.append(["repeat", i, 0, src_len, src.typ.count, make_setter(dst_i, src_i)])
+
+                # store new length
+                body.append(ensure_eval_once("extend_dynarray", STORE(dst, new_len)))
+
+            ret.append(b4.resolve(body))
+
+            return IRnode.from_list(b1.resolve(b2.resolve(b3.resolve(ret))))
+
+
 # add an offset to a pointer, keeping location and encoding info
 def add_ofst(ptr, ofst):
     ret = ["add", ptr, ofst]
@@ -556,7 +600,7 @@ def _mul(x, y):
 
 
 # Resolve pointer locations for ABI-encoded data
-def _getelemptr_abi_helper(parent, member_t, ofst):
+def _getelemptr_abi_helper(parent, member_t, ofst, hi=None):
     member_abi_t = member_t.abi_type
 
     # ABI encoding has length word and then pretends length is not there
@@ -571,8 +615,13 @@ def _getelemptr_abi_helper(parent, member_t, ofst):
         # double dereference, according to ABI spec
         ofst_ir = add_ofst(parent, unwrap_location(ofst_ir))
         if _dirty_read_risk(ofst_ir):
-            # check no arithmetic overflow
-            ofst_ir = ["seq", ["assert", ["ge", ofst_ir, parent]], ofst_ir]
+            assert hi is not None
+            with ofst_ir.cache_when_complex("abi_ptr") as (b1, ptr):
+                # assert parent <= ptr <= hi: no arithmetic overflow, and an
+                # out-of-range offset reverts here instead of expanding memory
+                # on the member's first load
+                bad = ["or", ["lt", ptr, parent], ["gt", ptr, hi]]
+                ofst_ir = b1.resolve(["seq", ["assert", ["iszero", bad]], ptr])
 
     return IRnode.from_list(
         ofst_ir,
@@ -622,7 +671,7 @@ def _get_element_ptr_tuplelike(parent, key, hi=None):
             member_abi_t = typ.member_types[attrs[i]].abi_type
             ofst += member_abi_t.embedded_static_size()
 
-        return _getelemptr_abi_helper(parent, member_t, ofst)
+        return _getelemptr_abi_helper(parent, member_t, ofst, hi)
 
     data_location = address_space_to_data_location(parent.location)
     for i in range(index):
@@ -638,13 +687,8 @@ def _get_element_ptr_tuplelike(parent, key, hi=None):
     )
 
 
-def has_length_word(typ):
-    # Consider moving this to an attribute on typ
-    return isinstance(typ, (DArrayT, _BytestringT))
-
-
 # TODO simplify this code, especially the ABI decoding
-def _get_element_ptr_array(parent, key, array_bounds_check):
+def _get_element_ptr_array(parent, key, array_bounds_check, hi=None):
     assert is_array_like(parent.typ)
 
     if not is_integer_type(key.typ):  # pragma: nocover
@@ -690,7 +734,7 @@ def _get_element_ptr_array(parent, key, array_bounds_check):
 
         ofst = _mul(ix, member_abi_t.embedded_static_size())
 
-        return _getelemptr_abi_helper(parent, subtype, ofst)
+        return _getelemptr_abi_helper(parent, subtype, ofst, hi)
 
     data_location = address_space_to_data_location(parent.location)
     element_size = subtype.get_size_in(data_location)
@@ -719,18 +763,18 @@ def _get_element_ptr_mapping(parent, key):
 # Take a value representing a memory or storage location, and descend down to
 # an element or member variable
 # This is analogous (but not necessarily equivalent to) getelementptr in LLVM.
-def get_element_ptr(parent, key, array_bounds_check=True):
+def get_element_ptr(parent, key, array_bounds_check=True, hi=None):
     with parent.cache_when_complex("val") as (b, parent):
         typ = parent.typ
 
         if is_tuple_like(typ):
-            ret = _get_element_ptr_tuplelike(parent, key)
+            ret = _get_element_ptr_tuplelike(parent, key, hi)
 
         elif isinstance(typ, HashMapT):
             ret = _get_element_ptr_mapping(parent, key)
 
         elif is_array_like(typ):
-            ret = _get_element_ptr_array(parent, key, array_bounds_check)
+            ret = _get_element_ptr_array(parent, key, array_bounds_check, hi)
 
         else:  # pragma: nocover
             raise CompilerPanic(f"get_element_ptr cannot be called on {typ}")
@@ -792,32 +836,6 @@ def unwrap_location(orig):
 def ir_tuple_from_args(args):
     typ = TupleT([x.typ for x in args])
     return IRnode.from_list(["multi"] + [x for x in args], typ=typ)
-
-
-def needs_external_call_wrap(typ):
-    # for calls to ABI conforming contracts.
-    # according to the ABI spec, return types are ALWAYS tuples even
-    # if only one element is being returned.
-    # https://solidity.readthedocs.io/en/latest/abi-spec.html#function-selector-and-argument-encoding
-    # "and the return values v_1, ..., v_k of f are encoded as
-    #
-    #    enc((v_1, ..., v_k))
-    #    i.e. the values are combined into a tuple and encoded.
-    # "
-    # therefore, wrap it in a tuple if it's not already a tuple.
-    # for example, `bytes` is returned as abi-encoded (bytes,)
-    # and `(bytes,)` is returned as abi-encoded ((bytes,),)
-    # In general `-> X` gets returned as (X,)
-    # including structs. MyStruct is returned as abi-encoded (MyStruct,).
-    # (Sorry this is so confusing. I didn't make these rules.)
-
-    return not (isinstance(typ, TupleT) and typ.length > 1)
-
-
-def calculate_type_for_external_return(typ):
-    if needs_external_call_wrap(typ):
-        return TupleT([typ])
-    return typ
 
 
 def wrap_value_for_external_return(ir_val):
@@ -1217,49 +1235,10 @@ def _complex_make_setter(left, right, hi=None):
     with left.cache_when_complex("_L") as (b1, left), right.cache_when_complex("_R") as (b2, right):
         for k in keys:
             l_i = get_element_ptr(left, k, array_bounds_check=False)
-            r_i = get_element_ptr(right, k, array_bounds_check=False)
+            r_i = get_element_ptr(right, k, array_bounds_check=False, hi=hi)
             ret.append(make_setter(l_i, r_i, hi=hi))
 
         return b1.resolve(b2.resolve(IRnode.from_list(ret)))
-
-
-def punnable(src_typ, dst_typ):
-    """
-    Return True if memory laid out as `src_typ` can be read (punned) as `dst_typ`.
-
-    Compatible types can differ in element or member layout, e.g.
-    DynArray[Bytes[10], 5] vs DynArray[Bytes[512], 5] (element stride 64
-    vs 544). A wider bytestring bound or DynArray capacity at the top level
-    does not change the layout of the data that is present.
-    """
-    if isinstance(dst_typ, (DArrayT, SArrayT)):
-        assert isinstance(src_typ, (DArrayT, SArrayT))
-        pairs = [(src_typ.value_type, dst_typ.value_type)]
-    elif isinstance(dst_typ, TupleT):
-        assert isinstance(src_typ, TupleT)
-        n = len(dst_typ.member_types)
-        assert len(src_typ.member_types) == n
-        pairs = [(src_typ.member_types[i], dst_typ.member_types[i]) for i in range(n)]
-    else:
-        # primitive words, bytestrings ([length][data]) and (nominal) structs
-        return True
-
-    # nested values also need equal sizes: they determine strides and offsets
-    return all(_punnable_nested(s, d) for s, d in pairs)
-
-
-def _punnable_nested(src_typ, dst_typ):
-    # an unbounded element or member is a pointer cell holding a payload
-    # pointer, not the value. A cell is never interchangeable with an inline
-    # value, even when the inline value's size happens to equal the cell's,
-    # and a cell is read as the payload type it was written for.
-    src_cell = is_unbounded_sequence_type(src_typ)
-    dst_cell = is_unbounded_sequence_type(dst_typ)
-    if src_cell or dst_cell:
-        return src_cell and dst_cell and src_typ == dst_typ
-    return src_typ.memory_bytes_required == dst_typ.memory_bytes_required and punnable(
-        src_typ, dst_typ
-    )
 
 
 def ensure_in_memory(ir_var, context):
@@ -1350,12 +1329,10 @@ def clamp_bytestring(ir_node, hi=None):
         if hi is not None:
             assert t.maxlen < 2**64  # sanity check
 
-            # NOTE: this add does not risk arithmetic overflow because
-            # length is bounded by maxlen.
-            # however(!) _abi_payload_size can OOG, since it loads the word
-            # at `ir_node` to find the length of the bytearray, which could
-            # be out-of-bounds.
-            # if we didn't get OOG, we could overflow in `add`.
+            # NOTE: `ir_node` is the buffer root or a pointer that
+            # _getelemptr_abi_helper bounded to [parent, hi], so the length
+            # load lands at most 32 bytes past `hi`. if this add wraps, the
+            # length exceeds maxlen and `len_check` reverts.
             item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
             len_check = ["seq", ["assert", ["le", item_end, hi]], len_check]
@@ -1377,12 +1354,10 @@ def clamp_dyn_array(ir_node, hi=None):
     if hi is not None:
         assert t.count < 2**64  # sanity check
 
-        # NOTE: this add does not risk arithmetic overflow because
-        # length is bounded by count * elemsize.
-        # however(!) _abi_payload_size can OOG, since it loads the word
-        # at `ir_node` to find the length of the bytearray, which could
-        # be out-of-bounds.
-        # if we didn't get OOG, we could overflow in `add`.
+        # NOTE: `ir_node` is the buffer root or a pointer that
+        # _getelemptr_abi_helper bounded to [parent, hi], so the count load
+        # lands at most 32 bytes past `hi`. if this add wraps, the count
+        # exceeds t.count and `len_check` reverts.
         item_end = add_ofst(ir_node, _abi_payload_size(ir_node))
 
         # if the subtype is dynamic, the length check is performed in

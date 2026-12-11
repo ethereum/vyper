@@ -13,11 +13,11 @@ from typing import Optional
 import vyper.utils as util
 from vyper import ast as vy_ast
 from vyper.builtins._signatures import BuiltinFunctionT
-from vyper.codegen.core import (
-    DYNAMIC_ARRAY_OVERHEAD,
+from vyper.codegen_shared.abi_utils import (
     calculate_type_for_external_return,
     needs_external_call_wrap,
 )
+from vyper.codegen_shared.layout import DYNAMIC_ARRAY_OVERHEAD
 from vyper.codegen_venom.arithmetic import apply_binop
 from vyper.codegen_venom.layout import struct_member_offsets
 from vyper.evm.opcodes import version_check
@@ -34,6 +34,7 @@ from vyper.semantics.analysis.base import Modifiability
 from vyper.semantics.analysis.utils import get_expr_writes
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import (
+    INF,
     AddressT,
     BoolT,
     BytesM_T,
@@ -307,7 +308,7 @@ class Expr:
         Allocates memory for the tuple and stores each element at the correct offset.
         Returns pointer to the allocated tuple in memory.
 
-        Reference: vyper/codegen/expr.py:parse_Tuple
+        Reference: vyper/codegen_legacy/expr.py:parse_Tuple
         """
         node = self.node
         assert isinstance(node, vy_ast.Tuple)
@@ -374,14 +375,13 @@ class Expr:
         - DArrayT: length word at offset 0, elements at offset 32+
         - SArrayT: no length word, elements at offset 0+
 
-        Reference: vyper/codegen/expr.py:parse_List
+        Reference: vyper/codegen_legacy/expr.py:parse_List
         """
         node = self.node
         assert isinstance(node, vy_ast.List)
         typ = node._metadata["type"]
         elem_typ = typ.value_type
         # a static array holds no unbounded sequence (`SArrayT.from_annotation`)
-        # TODO: `_analyse_list_iter` still types a for-loop list literal as one
         assert not (isinstance(typ, SArrayT) and is_unbounded_sequence_type(elem_typ))
         elem_is_cell = is_unbounded_sequence_type(elem_typ)
         elem_size = self.ctx.array_elem_size_in(typ, DataLocation.MEMORY)
@@ -587,6 +587,13 @@ class Expr:
                     ),
                     result_typ,
                 )
+
+        # Block complex types (mirrors legacy codegen), otherwise we would
+        # compare the pointers. See issue #2638 for context
+        if not (left_typ._is_prim_word and right_typ._is_prim_word):
+            raise TypeMismatch(
+                f"operation not yet supported for {left_typ}, {right_typ}, see issue #2638", node.op
+            )
 
         # Non-bytestring: get values directly
         left = Expr(node.left, self.ctx).lower_value()
@@ -1057,9 +1064,12 @@ class Expr:
         """
         node = self.node
         assert isinstance(node, vy_ast.Subscript)
-        base_typ = node.value._metadata["type"]
 
         base_vv = Expr(node.value, self.ctx, as_ptr=self.as_ptr).lower()
+        # the value can have narrower bounds than the node's type (e.g. a
+        # `DynArray[uint256, 5][2]` constant whose value is a
+        # `DynArray[uint256, 2][2]`); the data is laid out as the value's type
+        base_typ = base_vv.typ
         reference = base_vv.reference
         overlap = (
             reference is not None
@@ -1080,6 +1090,7 @@ class Expr:
         base_vv = self._resolve_after(base_vv, node.slice, node.value)
         base = base_vv.operand
 
+        assert isinstance(base_typ, (SArrayT, DArrayT))
         elem_typ = base_typ.value_type
         index_typ = node.slice._metadata["type"]
 
@@ -1154,7 +1165,7 @@ class Expr:
 
         # Handle bytes/string keys - need to hash them first
         if isinstance(key_typ, _BytestringT):
-            key = self._lower_keccak256_key(node.slice)
+            key = self._get_bytestring_hash(node.slice)
         else:
             key = Expr(node.slice, self.ctx).lower_value()
 
@@ -1172,22 +1183,10 @@ class Expr:
         ptr = Ptr(operand=slot, location=location)
         return VyperValue.from_ptr(ptr, value_typ)
 
-    def _lower_keccak256_key(self, key_node: vy_ast.VyperNode) -> IROperand:
-        """Hash the data portion of a bytes/string mapping key."""
-        # bytes/string: get pointer, hash the data portion
-        # sha3 only works on memory - copy non-memory data first
-        key_vv = Expr(key_node, self.ctx).lower()
-        key_typ = key_node._metadata["type"]
-        assert isinstance(key_typ, _BytestringT)
-        key_mem = self.ctx.ensure_bytestring_in_memory(key_vv, key_typ)
-        data_ptr_op = self.ctx.bytes_data_ptr(key_mem)
-        length = self.ctx.bytestring_length(key_mem)
-        return self.builder.sha3(data_ptr_op, length)
-
     def _get_bytestring_hash(self, node: vy_ast.VyperNode) -> IROperand:
-        """Get keccak256 hash of a bytestring for comparison.
+        """Get the keccak256 hash of a bytestring for a comparison or mapping key.
 
-        For constant literals (Str, Bytes), compute hash at compile time.
+        For string and bytes literals, compute the hash at compile time.
         This avoids memory allocation issues where loop body literals
         share memory with init phase literals.
 
@@ -1202,7 +1201,7 @@ class Expr:
             hash_val = int.from_bytes(keccak256(bytez), "big")
             return IRLiteral(hash_val)
 
-        if isinstance(reduced, vy_ast.Bytes):
+        if isinstance(reduced, (vy_ast.Bytes, vy_ast.HexBytes)):
             # Bytes literal: hash the raw bytes
             bytez = reduced.value
             hash_val = int.from_bytes(keccak256(bytez), "big")
@@ -1210,10 +1209,7 @@ class Expr:
 
         # Not a constant - compute at runtime
         vv = Expr(node, self.ctx).lower()
-        assert isinstance(node, vy_ast.ExprNode)
-        typ = node._expr_info.typ
-        assert isinstance(typ, _BytestringT)
-        vv_mem = self.ctx.ensure_bytestring_in_memory(vv, typ)
+        vv_mem = self.ctx.ensure_bytestring_in_memory(vv)
         data_ptr_op = self.ctx.bytes_data_ptr(vv_mem)
         length = self.ctx.bytestring_length(vv_mem)
         return self.builder.sha3(data_ptr_op, length)
@@ -1806,7 +1802,7 @@ class Expr:
 
         Allocates memory for struct and stores field values in field order.
 
-        Reference: vyper/codegen/expr.py:handle_struct_literal
+        Reference: vyper/codegen_legacy/expr.py:handle_struct_literal
         """
         node = self.node
         assert isinstance(node, vy_ast.Call)
@@ -1857,10 +1853,11 @@ class Expr:
         return VyperValue.from_stack_op(Expr(node.args[0], self.ctx).lower_value(), result_typ)
 
     def _lower_member_function_call(self, func_t: MemberFunctionT) -> VyperValue:
-        """Lower DynArray member function calls: .append(), .pop().
+        """Lower DynArray member function calls: .append(), .pop(), .extend().
 
         - append(val): increment length, store value at end
         - pop(): decrement length, return popped value
+        - extend(src): append all elements of src, checked against capacity
         """
         node = self.node
         assert isinstance(node, vy_ast.Call)
@@ -1872,6 +1869,8 @@ class Expr:
             return self._lower_dynarray_append()
         elif attr == "pop":
             return self._lower_dynarray_pop()
+        elif attr == "extend":
+            return self._lower_dynarray_extend()
         else:  # pragma: nocover
             raise CompilerPanic(f"Unknown member function: {attr}")
 
@@ -1886,7 +1885,7 @@ class Expr:
         6. Store element
         7. Increment and store new length
 
-        Reference: vyper/codegen/core.py:append_dyn_array
+        Reference: vyper/codegen_legacy/core.py:append_dyn_array
         """
         node = self.node
         assert isinstance(node, vy_ast.Call)
@@ -2120,7 +2119,7 @@ class Expr:
         4. Store new length
         5. Return element at new_length index (the popped element)
 
-        Reference: vyper/codegen/core.py:pop_dyn_array
+        Reference: vyper/codegen_legacy/core.py:pop_dyn_array
         """
         node = self.node
         assert isinstance(node, vy_ast.Call)
@@ -2172,6 +2171,104 @@ class Expr:
 
         # Return as location - unwrap() will load for primitives
         return self._make_ptr_value(elem_ptr, data_loc, elem_typ)
+
+    def _lower_dynarray_extend(self) -> VyperValue:
+        """Lower DynArray.extend(src).
+
+        1. Stage src to a temporary buffer (conservative alias guard)
+        2. Load dst/src lengths; assert dst_len + src_len <= dst capacity
+        3. Copy src_len elements to the end of the dst data region, skipping the length
+        4. Store the new length
+
+        Reference: vyper/codegen_legacy/core.py:extend_dyn_array
+        """
+        node = self.node
+        assert isinstance(node, vy_ast.Call)
+        assert isinstance(node.func, vy_ast.Attribute)
+        func = node.func
+        dst_darray_node = func.value  # The DynArray being extended
+        dst_darray_typ = dst_darray_node._metadata["type"]
+        elem_typ = dst_darray_typ.value_type
+
+        if not is_bounded_length(dst_darray_typ.count):
+            raise CodegenPanic("Not yet implemented for Unbounded DynArray")
+
+        # Lower as a target so risky overlap panics: mutating an rvalue
+        # snapshot would silently drop the write.
+        dst_darray_vv = Expr(dst_darray_node, self.ctx, as_ptr=True).lower()
+
+        # Get the src value.
+        assert len(node.args) == 1
+        src_darray_node = node.args[0]
+
+        src_darray_vv = Expr(src_darray_node, self.ctx).lower()
+        src_darray_typ = src_darray_vv.typ
+        assert isinstance(src_darray_typ, DArrayT)
+
+        # The argument can shrink arrays on the receiver's path (e.g.
+        # `rows[1].extend(rows.pop())`); re-resolve the receiver's live
+        # reference so extending a removed element reverts.
+        dst_darray_vv = self._resolve_after(dst_darray_vv, src_darray_node, dst_darray_node)
+        dst_darray_ptr = dst_darray_vv.operand
+
+        # 1. Stage src to a runtime-sized scratch buffer to guard against
+        # aliasing (e.g. arr.extend(arr)).
+        staged = self.ctx.copy_sequence_to_scratch(
+            src_darray_vv, DArrayT(elem_typ, INF), annotation="extend_src"
+        )
+        src_darray_ptr = staged.operand
+        assert isinstance(src_darray_ptr, IRVariable)
+
+        # Get location from VyperValue
+        data_loc = dst_darray_vv.location
+        assert data_loc is not None
+        word_scale = 1 if data_loc in (DataLocation.STORAGE, DataLocation.TRANSIENT) else 32
+
+        elem_size = self.ctx.array_elem_size_in(dst_darray_typ, data_loc)
+        capacity = dst_darray_typ.count  # Maximum length
+
+        # 1. Load current lengths (load_word handles IMMUTABLES in the ctor)
+        dst_len = self.ctx.load_word(dst_darray_ptr, data_loc)
+        src_len = self.builder.mload(src_darray_ptr)
+
+        # 2. Assert dst_len + src_len <= capacity
+        new_dst_len = self.builder.add(dst_len, src_len)
+        valid = self.builder.lt(new_dst_len, IRLiteral(capacity + 1))
+        self.builder.assert_(valid)
+
+        # 3. Copy src_len elements to the end of the dst data region.
+        src_data = self.ctx._with_byte_offset(src_darray_ptr, 32)
+        overhead = word_scale * DYNAMIC_ARRAY_OVERHEAD
+        data_ptr = self.builder.add(dst_darray_ptr, IRLiteral(overhead))
+        offset = self.builder.mul(dst_len, IRLiteral(elem_size))
+        dst_elem_base = self.builder.add(data_ptr, offset)
+        assert isinstance(dst_elem_base, IRVariable)
+
+        if data_loc == DataLocation.MEMORY:
+            # the scratch already holds dst element layout, so the element
+            # copy is a single runtime-sized mcopy
+            data_size = self.builder.mul(src_len, IRLiteral(elem_size))
+            self.ctx.copy_memory_dynamic(
+                dst_elem_base, src_data, data_size, self.ctx.data_size_bound(dst_darray_typ)
+            )
+        elif data_loc in (DataLocation.STORAGE, DataLocation.TRANSIENT):
+            # element by element, writing only each element's live words
+            # (see `_store_memory_to_slots`), like assignment and append
+            self.ctx._copy_elements_to_slots(
+                src_data, dst_elem_base, elem_typ, src_len, data_loc == DataLocation.TRANSIENT
+            )
+        elif data_loc == DataLocation.IMMUTABLES:
+            self.ctx.copy_dynarray_elements_to_immutables(
+                src_data, dst_elem_base, elem_typ, src_len
+            )
+        else:  # pragma: nocover
+            raise CompilerPanic(f"Unsupported location for extend: {data_loc}")
+
+        # 4. Store new length
+        self.ctx.store_word(dst_darray_ptr, new_dst_len, data_loc)
+
+        # extend() returns nothing
+        return VyperValue.from_stack_op(IRLiteral(0), VOID_TYPE)
 
     # === External Calls ===
 

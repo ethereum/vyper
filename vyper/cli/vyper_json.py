@@ -75,7 +75,7 @@ def _parse_args(argv):
 
     args = parser.parse_args(argv)
     if args.input_file:
-        with Path(args.input_file).open() as fh:
+        with Path(args.input_file).open(encoding="utf-8") as fh:
             input_json = fh.read()
         json_path = Path(args.input_file).resolve().as_posix()
     else:
@@ -92,7 +92,7 @@ def _parse_args(argv):
 
     if args.output_file is not None:
         output_path = Path(args.output_file).resolve()
-        with output_path.open("w") as fh:
+        with output_path.open("w", encoding="utf-8") as fh:
             fh.write(output_json)
         print(f"Results saved to {output_path}")
     else:

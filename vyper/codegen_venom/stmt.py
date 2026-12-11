@@ -11,20 +11,16 @@ from __future__ import annotations
 from typing import Optional
 
 from vyper import ast as vy_ast
-from vyper.codegen.core import calculate_type_for_external_return, has_length_word, punnable
+from vyper.codegen_shared.abi_utils import calculate_type_for_external_return
+from vyper.codegen_shared.layout import has_length_word, punnable
+from vyper.codegen_shared.writeable_calls import contains_writeable_call
 from vyper.codegen_venom.abi import (
     abi_encode_to_buf,
     abi_encode_values_to_buf,
     runtime_abi_size_for_encode,
 )
 from vyper.codegen_venom.arithmetic import apply_binop
-from vyper.exceptions import (
-    CodegenPanic,
-    CompilerPanic,
-    TypeCheckFailure,
-    TypeMismatch,
-    tag_exceptions,
-)
+from vyper.exceptions import CodegenPanic, CompilerPanic, TypeCheckFailure, tag_exceptions
 from vyper.semantics.analysis.utils import get_expr_writes
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import (
@@ -36,7 +32,7 @@ from vyper.semantics.types import (
     is_unbounded_sequence_type,
     type_contains_unbounded_sequence,
 )
-from vyper.semantics.types.function import ContractFunctionT, StateMutability
+from vyper.semantics.types.function import ContractFunctionT
 from vyper.semantics.types.subscriptable import DArrayT, SArrayT, TupleT
 from vyper.semantics.types.user import ErrorT, EventT, StructT
 from vyper.utils import method_id_int
@@ -58,44 +54,6 @@ from .expr import (
 )
 from .packed_return import pack_value_with_payloads
 from .value import VyperValue
-
-
-def _contains_writeable_call(node: vy_ast.VyperNode) -> bool:
-    if _emits_writeable_call(node):
-        return True
-
-    functions = set()
-    for func_t in _called_internal_functions(node):
-        functions.add(func_t)
-        functions.update(func_t.reachable_internal_functions)
-    return any(_emits_writeable_call(func_t.decl_node) for func_t in functions)
-
-
-def _called_internal_functions(node: vy_ast.VyperNode) -> set:
-    ret = set()
-    for call in node.get_descendants(vy_ast.Call, include_self=True):
-        func_t = call.func._metadata.get("type")
-        if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
-            ret.add(func_t.get_concrete_override())
-    return ret
-
-
-def _emits_writeable_call(node: vy_ast.VyperNode) -> bool:
-    # Delayed import avoids a cycle through the builtin registry.
-    from vyper.builtins.functions import RawCall, Send, _CreateBase
-
-    if node.get_descendants(vy_ast.ExtCall, include_self=True):
-        return True
-
-    for call in node.get_descendants(vy_ast.Call, include_self=True):
-        func_t = call.func._metadata.get("type")
-        if isinstance(func_t, RawCall):
-            if func_t.get_mutability_at_call_site(call) > StateMutability.VIEW:
-                return True
-        elif isinstance(func_t, (Send, _CreateBase)):
-            return True
-
-    return False
 
 
 class Stmt:
@@ -156,13 +114,14 @@ class Stmt:
         This ensures proper semantics for cases like `c[0] = c.pop()` where
         the RHS modifies the array length before the LHS bounds check.
 
-        Reference: vyper/codegen/core.py:make_setter
-        Reference: vyper/codegen/stmt.py:parse_Assign (for evaluation order)
+        Reference: vyper/codegen_legacy/core.py:make_setter
+        Reference: vyper/codegen_legacy/stmt.py:parse_Assign (for evaluation order)
         """
         node = self.node
         assert isinstance(node, vy_ast.Assign)
         # Get target info first (need it for tuple unpack decision)
         target = node.target
+        assert isinstance(target, vy_ast.ExprNode)
         target_typ = target._metadata["type"]
 
         # Handle tuple unpacking separately
@@ -176,11 +135,18 @@ class Stmt:
             self._assign_pointer_cell(target, src, target_typ)
             return
 
-        # Special case: empty Bytestring/DynArray assignment — just zero the
-        # length word.
-        if has_length_word(target_typ) and self._is_empty_value(node.value):
+        # Special case: an empty value is written in place instead of being
+        # built in a buffer and copied. A Bytestring or DynArray only needs
+        # its length word zeroed. An aggregate is cleared in storage and
+        # transient storage; store_empty walks the storage layout, so in
+        # memory it takes the generic path below.
+        writes_in_place = has_length_word(target_typ) or (
+            isinstance(target_typ, (StructT, TupleT, SArrayT))
+            and target._expr_info.location in (DataLocation.STORAGE, DataLocation.TRANSIENT)
+        )
+        if writes_in_place and self._is_empty_value(node.value):
             dst_ptr = self._get_target_ptr(target)
-            self.ctx.ptr_store(dst_ptr, IRLiteral(0))
+            self.ctx.store_empty(dst_ptr, target_typ)
             return
 
         # IMPORTANT: Evaluate RHS first, then compute LHS target pointer.
@@ -282,8 +248,8 @@ class Stmt:
         Key insight: Must load ALL values from source FIRST before assigning
         to any target. This handles cases like `a, b = b, a` correctly.
 
-        Reference: vyper/codegen/stmt.py:_get_target (for tuple targets)
-        Reference: vyper/codegen/core.py:make_setter (for multi handling)
+        Reference: vyper/codegen_legacy/stmt.py:_get_target (for tuple targets)
+        Reference: vyper/codegen_legacy/core.py:make_setter (for multi handling)
         """
         node = self.node
         assert isinstance(node, vy_ast.Assign)
@@ -396,7 +362,7 @@ class Stmt:
             if var.typ._is_prim_word:
                 continue
             if var in rhs_writes or (
-                var.is_state_variable() and _contains_writeable_call(right_node)
+                var.is_state_variable() and contains_writeable_call(right_node)
             ):
                 # NOTE: should this be unreachable maybe it should be concrete error
                 # since it is exercised in
@@ -429,10 +395,10 @@ class Stmt:
     # === Helper Methods ===
 
     def _is_empty_value(self, node: vy_ast.VyperNode) -> bool:
-        """Check if AST node represents an empty DynArray/Bytestring value.
+        """Check if AST node represents an empty value.
 
         Matches legacy codegen's is_empty_intrinsic property.
-        Returns True for: [], b"", empty(DynArray[...]), empty(Bytes[...])
+        Returns True for: [], b"", empty(T)
         """
         # Empty list literal: []
         if isinstance(node, vy_ast.List) and len(node.elements) == 0:
@@ -736,7 +702,8 @@ class Stmt:
         with self.ctx.range_scope():
             array_vv = Expr(node.iter, self.ctx).lower()
         array = array_vv.operand
-        array_typ = node.iter._metadata["type"]
+        # the value's type, whose bounds can be narrower than the node's type
+        array_typ = array_vv.typ
         location = array_vv.location
         assert location is not None
 
@@ -823,6 +790,16 @@ class Stmt:
         self.builder.append_block(cond_block)
         self.builder.set_block(cond_block)
         done = self.builder.eq(index_var, length)
+        # A call in the body can re-enter and shrink a storage array, so
+        # also stop at its current length (GH 3185)
+        if (
+            isinstance(array_typ, DArrayT)
+            and is_slot_addressed
+            and any(contains_writeable_call(stmt, include_unchecked=True) for stmt in node.body)
+        ):
+            cur_length = self.ctx.load_word(array, location)
+            in_bounds = self.builder.lt(index_var, cur_length)
+            done = self.builder.or_(done, self.builder.iszero(in_bounds))
         cond_finish = self.builder.current_block
 
         # Set up loop targets
@@ -862,7 +839,7 @@ class Stmt:
                 cell_src = self.ctx.dynamic_memory_value(payload, elem_typ, annotation=varname)
             elif is_slot_addressed:
                 # Word-addressed (STORAGE, TRANSIENT)
-                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_size, location)
+                self.ctx.slot_to_memory(elem_addr, copy_dst, elem_typ, location)
             elif location is not DataLocation.MEMORY:
                 # Byte-addressed non-memory (IMMUTABLES, CODE, CALLDATA):
                 # location-aware copy via load_word dispatch
@@ -1425,7 +1402,7 @@ class Stmt:
         - topic1-3: Indexed parameters (up to 3)
         - data: Non-indexed parameters, ABI-encoded
 
-        Source: vyper/codegen/stmt.py:parse_Log and vyper/codegen/events.py
+        Source: vyper/codegen_legacy/stmt.py:parse_Log and vyper/codegen_legacy/events.py
         """
         node = self.node
         assert isinstance(node, vy_ast.Log)
@@ -1506,7 +1483,7 @@ class Stmt:
         - Primitive word types (uint, int, address, bool, bytesN): use directly
         - bytes/string: keccak256 hash of contents
 
-        Source: vyper/codegen/events.py:_encode_log_topics
+        Source: vyper/codegen_legacy/events.py:_encode_log_topics
         """
         if typ._is_prim_word:
             # Primitive word type - use value directly
@@ -1522,11 +1499,9 @@ class Stmt:
             length = self.builder.mload(val)
             return self.builder.sha3(data_ptr, length)
 
-        else:
+        else:  # pragma: nocover
             # unreachable: rejected at the log site in `EventT._ctor_call_return`
-            raise TypeMismatch(
-                "Event indexes may only be value types", self.node
-            )  # pragma: nocover
+            raise CodegenPanic(f"Event indexes may only be value types, got {typ}")
 
     # === Error Handling (Assert/Raise) ===
 
@@ -1538,7 +1513,7 @@ class Stmt:
         2. UNREACHABLE: jnz cond, ok, fail; fail: invalid; ok: continue
         3. With reason string: encode Error(string) and revert
 
-        Source: vyper/codegen/stmt.py:parse_Assert, _assert_reason
+        Source: vyper/codegen_legacy/stmt.py:parse_Assert, _assert_reason
         """
         node = self.node
         assert isinstance(node, vy_ast.Assert)
@@ -1572,7 +1547,7 @@ class Stmt:
         2. UNREACHABLE: invalid
         3. With reason: encode Error(string) and revert
 
-        Source: vyper/codegen/stmt.py:parse_Raise
+        Source: vyper/codegen_legacy/stmt.py:parse_Raise
         """
         node = self.node
         assert isinstance(node, vy_ast.Raise)
@@ -1597,7 +1572,7 @@ class Stmt:
     def _assert_with_reason(self, cond: IROperand, msg: vy_ast.VyperNode) -> None:
         """Handle assert with reason (including UNREACHABLE).
 
-        Source: vyper/codegen/stmt.py:_assert_reason
+        Source: vyper/codegen_legacy/stmt.py:_assert_reason
         """
         if isinstance(msg, vy_ast.Name) and msg.id == "UNREACHABLE":
             # UNREACHABLE: use invalid opcode on failure
@@ -1699,7 +1674,7 @@ class Stmt:
         - buf+32: ABI-encoded (string,) tuple
         Final revert: from buf+28 with length 4 + encoded_len
 
-        Source: vyper/codegen/stmt.py:_assert_reason
+        Source: vyper/codegen_legacy/stmt.py:_assert_reason
         """
         # Evaluate message in constant context (prevent state changes)
         with self.ctx.revert_scope():
