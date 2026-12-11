@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyper.venom.analysis import IRAnalysesCache
 from vyper.venom.analysis.variable_range import VariableRangeAnalysis
 from vyper.venom.analysis.variable_range.evaluators import eval_sdiv, eval_smod
@@ -106,6 +108,103 @@ def test_eq_branch_sets_constant():
     rng = analysis.get_range(x_var, use_inst)
     assert rng.lo == 5
     assert rng.hi == 5
+
+
+@pytest.mark.parametrize("opcode", ["assert", "assert_unreachable"])
+def test_assert_refines_only_its_continuation(opcode):
+    analysis, fn = _analyze(f"""
+        function test {{
+        entry:
+            %x = source
+            %take = source
+            jnz %take, @check, @join
+        check:
+            %below = slt %x, -2
+            %ok = iszero %below
+            {opcode} %ok
+            jmp @join
+        join:
+            stop
+        }}
+        """)
+    x = fn.entry.instructions[0].output
+    _, _, guard, jump = fn.get_basic_block("check").instructions
+    assert analysis.get_range(x, guard).is_top
+    assert analysis.get_range(x, jump) == ValueRange.iv(-2, SIGNED_MAX)
+    assert analysis.get_range(x, fn.get_basic_block("join").instructions[0]).is_top
+
+
+@pytest.mark.parametrize("bits", [0, 1, 7, 8, 160, 248, 255, 256, 2**256 - 1])
+def test_zero_right_shift_refines_input(bits):
+    analysis, fn = _analyze(f"""
+        function test {{
+        entry:
+            %x = source
+            %upper = shr {bits}, %x
+            %fits = iszero %upper
+            assert %fits
+            stop
+        }}
+        """)
+    x, _, _, guard, stop = fn.entry.instructions
+    expected = ValueRange.iv(0, (1 << bits) - 1) if bits < 256 else ValueRange.top()
+    assert analysis.get_range(x.output, guard).is_top
+    assert analysis.get_range(x.output, stop) == expected
+
+
+def test_zero_shift_result_uses_known_shift_amount_on_false_edge():
+    analysis, fn = _analyze("""
+        function test {
+        entry:
+            %x = source
+            %bits = source
+            %upper = shr %bits, %x
+            %eq = eq %bits, 16
+            assert %eq
+            jnz %upper, @large, @small
+        small:
+            stop
+        large:
+            stop
+        }
+        """)
+    x = fn.entry.instructions[0].output
+    small = fn.get_basic_block("small").instructions[0]
+    large = fn.get_basic_block("large").instructions[0]
+    assert analysis.get_range(x, small) == ValueRange.iv(0, 65535)
+    assert analysis.get_range(x, large).is_top
+
+
+def test_zero_right_shift_with_unknown_shift_keeps_input_range():
+    analysis, fn = _analyze("""
+        function test {
+        entry:
+            %x = source
+            %bits = source
+            %upper = shr %bits, %x
+            %fits = iszero %upper
+            assert %fits
+            stop
+        }
+        """)
+    x = fn.entry.instructions[0].output
+    assert analysis.get_range(x, fn.entry.instructions[-1]).is_top
+
+
+def test_same_branch_targets_do_not_imply_condition():
+    analysis, fn = _analyze("""
+        function test {
+        entry:
+            %x = source
+            %upper = shr 8, %x
+            %fits = iszero %upper
+            jnz %fits, @exit, @exit
+        exit:
+            stop
+        }
+        """)
+    x = fn.entry.instructions[0].output
+    assert analysis.get_range(x, fn.get_basic_block("exit").instructions[0]).is_top
 
 
 def test_lt_boundary_zero_true_branch_is_bottom():

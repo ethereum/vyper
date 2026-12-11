@@ -31,6 +31,26 @@ def test_remove_overflow_assert():
     _check_pre_post(pre, post)
 
 
+def test_prior_assert_implies_weaker_bound():
+    pre = """
+    main:
+        %x = source
+        %small = lt %x, 10
+        assert %small
+        %fits = lt %x, 32
+        assert %fits
+        sink %x
+    """
+    post = """
+    main:
+        %x = source
+        %small = lt %x, 10
+        assert %small
+        sink %x
+    """
+    _check_pre_post(pre, post)
+
+
 def _check_signed_division_assert_kept(opcode):
     mask = UNSIGNED_MAX - 31  # includes the signed word -32
     pre = f"""

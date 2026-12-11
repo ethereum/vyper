@@ -123,6 +123,11 @@ class VariableRangeAnalysis(IRAnalysis):
         for inst in bb.instructions:
             self._inst_entry_env[inst] = self._copy_state(env)
 
+            if inst.opcode in ("assert", "assert_unreachable"):
+                # Execution continues past either assertion only if its operand is nonzero.
+                self._apply_condition(inst.operands[0], True, env)
+                continue
+
             if inst.opcode == "phi" or not inst.has_outputs:
                 continue
 
@@ -188,6 +193,8 @@ class VariableRangeAnalysis(IRAnalysis):
             return state
 
         cond, true_label, false_label = term.operands
+        if true_label == false_label:
+            return state
         branch: Optional[bool] = None
         if isinstance(true_label, IRLabel) and true_label.value == succ.label.value:
             branch = True
@@ -199,78 +206,41 @@ class VariableRangeAnalysis(IRAnalysis):
         return self._apply_condition(cond, branch, state)
 
     def _apply_condition(self, operand: IROperand, is_true: bool, state: RangeState) -> RangeState:
-        if isinstance(operand, IRLiteral):
-            return state
-        if not isinstance(operand, IRVariable):
-            return state
-
-        inst = self.dfg.get_producing_instruction(operand)
-        if inst is None:
-            return state
-
-        if inst.opcode == "assign":
-            inner_op = inst.operands[-1]
-            return self._apply_condition(inner_op, is_true, state)
-
-        if inst.opcode == "iszero":
-            return self._apply_iszero(inst, is_true, state)
-        if inst.opcode == "eq":
-            return self._apply_eq(inst, is_true, state)
-        if inst.opcode in {"lt", "gt", "slt", "sgt"}:
-            return self._apply_compare(inst, is_true, state)
-
-        return state
-
-    def _apply_iszero(self, inst: IRInstruction, is_true: bool, state: RangeState) -> RangeState:
-        """Apply iszero-based branch refinement.
-
-        On the true branch: value == 0
-        On the false branch: value != 0
-
-        IMPORTANT: For the false branch, we cannot simply intersect with
-        [1, UNSIGNED_MAX] because that would exclude negative values.
-        Negative values like -128 are non-zero (they're 0xFF...FF80 in unsigned).
-
-        For ranges that include both negative and non-negative values,
-        "non-zero" means we can only exclude exactly 0 from the range.
-        If the range is [lo, hi] where lo <= 0 <= hi, we can narrow to
-        [lo, -1] U [1, hi], but since we can only represent contiguous ranges,
-        we have to be conservative.
-        """
-        target = inst.operands[-1]
-        if not isinstance(target, IRVariable):
-            return state
-        if is_true:
-            self._write_range(state, target, ValueRange.constant(0))
-        else:
-            current = state.get(target, ValueRange.top())
-            # On false branch, value is non-zero.
-
-            if current.is_top:
-                # Can't narrow TOP meaningfully for non-zero
-                return state
+        """Refine the state where an assertion or branch condition has a known truth value."""
+        while isinstance(operand, IRVariable):
+            current = state.get(operand, ValueRange.top())
             if current.is_empty:
-                return state
+                break
+            if not is_true:
+                self._write_range(state, operand, current.clamp(0, 0))
+            # A nonzero condition can exclude zero from either end of an
+            # interval. If zero is in the middle, keep the interval intact.
+            elif current.lo == 0:
+                self._write_range(state, operand, current.clamp(1, None))
+            elif current.hi == 0:
+                self._write_range(state, operand, current.clamp(None, -1))
 
-            if current.lo < 0:
-                # Range includes negative values (which are all non-zero)
-                if current.hi < 0:
-                    # Range doesn't contain zero, no narrowing needed
-                    return state
-                elif current.hi == 0:
-                    # Range is [lo, 0], narrow to [lo, -1]
-                    new_range = current.clamp(None, -1)
-                    if not new_range.is_empty:
-                        self._write_range(state, target, new_range)
-                # Range spans zero: [lo, hi] where lo < 0 < hi
-                # Non-zero means [lo, -1] ∪ [1, hi], which we can't represent
-                # Be conservative: don't narrow
-            else:
-                # Range is entirely non-negative, intersect with [1, UNSIGNED_MAX]
-                # Write even if empty (BOTTOM) - means false branch is unreachable
-                nonzero_range = ValueRange.iv(1, UNSIGNED_MAX)
-                new_range = current.intersect(nonzero_range)
-                self._write_range(state, target, new_range)
+            inst = self.dfg.get_producing_instruction(operand)
+            if inst is None:
+                break
+            if inst.opcode in ("assign", "iszero"):
+                if inst.opcode == "iszero":
+                    is_true = not is_true
+                operand = inst.operands[0]
+                continue
+            if inst.opcode == "eq":
+                return self._apply_eq(inst, is_true, state)
+            if inst.opcode in {"lt", "gt", "slt", "sgt"}:
+                return self._apply_compare(inst, is_true, state)
+            if inst.opcode == "shr" and not is_true:
+                value, shift = inst.operands
+                bits = _operand_range(shift, state).as_constant()
+                # x >> k == 0 implies x < 2**k. Shifts of 256 or more
+                # always yield zero, so they say nothing about x.
+                if isinstance(value, IRVariable) and bits is not None and 0 <= bits < 256:
+                    value_range = state.get(value, ValueRange.top())
+                    self._write_range(state, value, value_range.clamp(0, (1 << bits) - 1))
+            break
         return state
 
     def _apply_eq(self, inst: IRInstruction, is_true: bool, state: RangeState) -> RangeState:
@@ -323,6 +293,8 @@ class VariableRangeAnalysis(IRAnalysis):
 
         if isinstance(lhs, IRVariable) and isinstance(rhs, IRLiteral):
             current = state.get(lhs, ValueRange.top())
+            if current.is_empty:
+                return state
             bound = wrap256(rhs.value, signed=signed)
             # For unsigned comparisons with ranges that could include negatives
             if not signed and (current.is_top or current.lo < 0):
@@ -342,6 +314,8 @@ class VariableRangeAnalysis(IRAnalysis):
             )
         elif isinstance(lhs, IRLiteral) and isinstance(rhs, IRVariable):
             current = state.get(rhs, ValueRange.top())
+            if current.is_empty:
+                return state
             bound = wrap256(lhs.value, signed=signed)
             # Same logic but with left_side=False (bound on left of comparison)
             # lt: bound < var, so var > bound => gt semantics for var
