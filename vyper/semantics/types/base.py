@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum, auto
 from functools import cached_property
 from typing import Any, Dict, Optional, Tuple, TypeGuard, Union
 
@@ -502,6 +503,12 @@ class VyperType:
 
         hint = get_levenshtein_error_suggestions(key, self.members, 0.3)
         raise UnknownAttribute(f"{repr(self)} has no member '{key}'.", node, hint=hint)
+
+
+class ContextDefault(Enum):
+    """A runtime builtin default supplied by the active codegen context."""
+
+    GAS = auto()
 
 
 class KwargSettings:
