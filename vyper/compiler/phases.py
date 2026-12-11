@@ -1,13 +1,13 @@
 import copy
-from functools import cached_property
+from functools import cached_property, wraps
 from pathlib import Path, PurePath
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TypeVar
 
-import vyper.codegen.core as codegen
+import vyper.codegen_legacy.core as codegen
 from vyper import ast as vy_ast
 from vyper.ast import natspec
-from vyper.codegen import module
-from vyper.codegen.ir_node import IRnode
+from vyper.codegen_legacy import module
+from vyper.codegen_legacy.ir_node import IRnode
 from vyper.compiler.input_bundle import FileInput, FilesystemInputBundle, InputBundle, JSONInput
 from vyper.compiler.settings import (
     OptimizationLevel,
@@ -17,7 +17,12 @@ from vyper.compiler.settings import (
     should_run_legacy_optimizer,
 )
 from vyper.ir import compile_ir, optimizer
-from vyper.semantics import analyze_modules, set_data_positions, validate_compilation_target
+from vyper.semantics import (
+    analyze_modules,
+    set_data_positions,
+    validate_compilation_target,
+    validate_legacy_codegen_target,
+)
 from vyper.semantics.analysis.data_positions import generate_layout_export
 from vyper.semantics.analysis.imports import resolve_imports
 from vyper.semantics.types.function import ContractFunctionT
@@ -28,6 +33,19 @@ from vyper.venom import generate_assembly_experimental
 from vyper.warnings import VyperWarning, vyper_warn
 
 DEFAULT_CONTRACT_PATH = PurePath("VyperContract.vy")
+
+_T = TypeVar("_T")
+
+
+def _compiler_phase(func: Callable[["CompilerData"], _T]) -> cached_property[_T]:
+    """Run a lazy phase with this compilation's resolved settings and cache its result."""
+
+    @wraps(func)
+    def run(compiler_data: "CompilerData") -> _T:
+        with anchor_settings(compiler_data.settings):
+            return func(compiler_data)
+
+    return cached_property(run)
 
 
 class CompilerData:
@@ -185,7 +203,7 @@ class CompilerData:
     def resolved_imports(self):
         return self._resolve_imports[1]
 
-    @cached_property
+    @_compiler_phase
     def _annotate(self) -> tuple[natspec.NatspecOutput, vy_ast.Module]:
         root_module, imports, _ = self._resolve_imports
         analyze_modules(imports)
@@ -208,10 +226,10 @@ class CompilerData:
         """
         module_t = self.annotated_vyper_module._metadata["type"]
 
-        validate_compilation_target(module_t)
+        validate_compilation_target(module_t, self.settings.experimental_codegen is True)
         return self.annotated_vyper_module
 
-    @cached_property
+    @_compiler_phase
     def storage_layout(self) -> StorageLayout:
         module_ast = self.compilation_target
         storage_layout = None
@@ -229,8 +247,15 @@ class CompilerData:
         _ = self.natspec
         return self.annotated_vyper_module._metadata["type"]
 
-    @cached_property
+    @_compiler_phase
     def _ir_output(self):
+        if self.settings.experimental_codegen:
+            # legacy IR is still reachable under venom through the `ir_dict`
+            # outputs. legacy codegen cannot lower venom-only types, so
+            # reject them with a diagnostic instead of panicking in codegen.
+            validate_legacy_codegen_target(
+                self.global_ctx, "legacy IR output does not support unbounded sequence types"
+            )
         # fetch both deployment and runtime IR
         return generate_ir_nodes(self.global_ctx, self.settings)
 
@@ -246,9 +271,13 @@ class CompilerData:
 
     @property
     def function_signatures(self) -> dict[str, ContractFunctionT]:
-        # some metadata gets calculated during codegen, so
-        # ensure codegen is run:
-        _ = self._ir_output
+        # Some metadata gets calculated during codegen, so ensure codegen is
+        # run for contracts. Interfaces have no function bodies to generate.
+        if not self.annotated_vyper_module.is_interface:
+            if self.settings.experimental_codegen:
+                _ = self.venom_runtime
+            else:
+                _ = self._ir_output
 
         fs = self.annotated_vyper_module.get_children(vy_ast.FunctionDef)
         return {f.name: f._metadata["func_type"] for f in fs}
@@ -269,7 +298,7 @@ class CompilerData:
             self.global_ctx, self.settings, self.bytecode_runtime, self.bytecode_metadata
         )
 
-    @cached_property
+    @_compiler_phase
     def assembly(self) -> list:
         metadata = None
         if not self.no_bytecode_metadata:
@@ -301,7 +330,7 @@ class CompilerData:
             metadata, runtime_codesize, runtime_data_segment_lengths, immutables_len
         )
 
-    @cached_property
+    @_compiler_phase
     def assembly_runtime(self) -> list:
         if self.settings.experimental_codegen:
             assert self.settings.optimize is not None  # mypy hint
@@ -311,7 +340,7 @@ class CompilerData:
         else:
             return generate_assembly(self.ir_runtime, self.settings.optimize)
 
-    @cached_property
+    @_compiler_phase
     def _bytecode(self) -> tuple[bytes, dict[str, Any]]:
         return generate_bytecode(self.assembly)
 
@@ -323,7 +352,7 @@ class CompilerData:
     def source_map(self) -> dict[str, Any]:
         return self._bytecode[1]
 
-    @cached_property
+    @_compiler_phase
     def _bytecode_runtime(self) -> tuple[bytes, dict[str, Any]]:
         return generate_bytecode(self.assembly_runtime)
 

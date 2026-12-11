@@ -1,8 +1,39 @@
 import copy
+from typing import TypeVar
 
 from vyper import ast as vy_ast
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types.function import ContractFunctionT
+
+_NodeT = TypeVar("_NodeT", bound=vy_ast.VyperNode)
+
+
+def _copy_node(node: _NodeT) -> _NodeT:
+    """
+    Copy a node with its descendants, each with its metadata. The nodes in
+    the metadata (folded values) are copied, the types are shared.
+    """
+
+    def _copy(value):
+        if isinstance(value, vy_ast.VyperNode):
+            return _copy_node(value)
+        if isinstance(value, list):
+            return [_copy(i) for i in value]
+        return value
+
+    fields = {k: _copy(getattr(node, k)) for k in node.get_fields()}
+    if isinstance(node, vy_ast.Compare):
+        # the constructor takes these two fields as python's ast has them
+        fields["ops"] = [fields.pop("op")]
+        fields["comparators"] = [fields.pop("right")]
+
+    ret = type(node)(**fields)
+    # a folded value has no parent, its module is found through this node
+    ret._original_node = node._original_node
+    # the types are needed: a number in a tuple has no single type as a literal
+    ret._metadata.update({k: _copy(v) for k, v in node._metadata.items()})
+
+    return ret
 
 
 # CMC 2024-02-20 NOTE: it may be beneficial to remove this function; it
@@ -30,9 +61,10 @@ def generate_public_variable_getters(vyper_module: vy_ast.Module) -> None:
         return_expr: vy_ast.ExprNode
         # constants just return a value
         if node.is_constant:
-            return_expr = node.value
-        elif node.is_immutable:
-            return_expr = vy_ast.Name(id=funcname)  # type: ignore
+            # the getter indexes the value, which types a list literal as a
+            # static array. the other uses of the constant read the type from
+            # the declaration's node, so the getter works on a copy.
+            return_expr = _copy_node(node.value)
         else:
             # the base return statement is an `Attribute` node, e.g.
             # `self.<var_name>`. for each input type we wrap it in a
@@ -43,7 +75,7 @@ def generate_public_variable_getters(vyper_module: vy_ast.Module) -> None:
             if not isinstance(annotation, vy_ast.Subscript):
                 # if we get here something has failed in type checking
                 raise CompilerPanic("Mismatch between node and input type while building getter")
-            if annotation.value.get("id") == "HashMap":  # type: ignore
+            if annotation.value.get("id") == "HashMap":
                 # for a HashMap, split the key/value types and use the key
                 # type as the next arg
                 arg, annotation = annotation.slice.elements  # type: ignore
