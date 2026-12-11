@@ -2,6 +2,7 @@ import pytest
 
 from vyper import compile_code
 from vyper.compiler.settings import Settings
+from vyper.evm.opcodes import EVM_VERSIONS
 from vyper.exceptions import (
     ArrayIndexException,
     ImmutableViolation,
@@ -208,6 +209,35 @@ def foo():
 def foo():
     x: DynArray[uint256, 4] = []
     """,
+    # constants and unrelated variables can't overlap
+    """
+C: constant(uint256[2]) = [1, 2]
+d: DynArray[uint256, 4]
+
+@external
+def foo() -> uint256:
+    x: DynArray[uint256, 4] = [1, 2]
+    return C[self.d.pop()] + x[self.d.pop()]
+    """,
+    # an external call can't modify a literal, a constant, environment
+    # variables or a HashMap read after the index
+    """
+interface Target:
+    def f() -> uint256: nonpayable
+
+C: constant(uint256[2]) = [1, 2]
+m: HashMap[uint256, uint256]
+
+@internal
+def g() -> uint256[2]:
+    return [1, 2]
+
+@external
+def foo() -> uint256:
+    t: Target = Target(msg.sender)
+    x: uint256 = [1, 2][extcall t.f()] + C[extcall t.f()] + self.m[extcall t.f()]
+    return x + self.g()[extcall t.f()] + [block.number, 1][extcall t.f()]
+    """,
 ]
 
 
@@ -336,6 +366,298 @@ def foo():
     a.append(1)
     """
     compile_inf_code(code)
+
+
+_WRITE_MSG = "Index writes a variable that the indexed value reads"
+_CALL_MSG = "Index makes an external call, which may modify the indexed array"
+_HINT = "evaluate the index into a local variable first"
+
+_STRUCT_S = "struct S:\n    a: DynArray[uint256, 4]\n    b: DynArray[uint256, 4]"
+_STRUCT_DECLS = (
+    _STRUCT_S + "\nstruct Outer:\n    inner: S\nd: DynArray[uint256, 4]\ne: DynArray[uint256, 4]"
+)
+
+
+@pytest.mark.parametrize(
+    "decls,write,expr",
+    [
+        ("d: DynArray[uint256, 4]", "self.d = [5]", "self.d[self.hook()]"),
+        ("d: uint256[4]", "self.d[0] = 5", "self.d[self.hook()]"),
+        ("d: HashMap[uint256, DynArray[uint256, 4]]", "self.d[0] = [5]", "self.d[0][self.hook()]"),
+        ("m: HashMap[uint256, uint256]", "self.m[0] = 5", "self.m[self.hook()]"),
+        # per variable, not per member
+        (_STRUCT_S + "\nd: S", "self.d.b = [5]", "self.d.a[self.hook()]"),
+        (
+            "d: DynArray[uint256, 4]",
+            "self.d = [5]",
+            "(self.d if self.d[0] == 0 else [1])[self.hook()]",
+        ),
+        ("d: DynArray[uint256, 4]", "self.d = [5]", "[self.d[0], 1][self.hook()]"),
+        ("d: DynArray[uint256, 4]", "self.d = [5]", "(self.d, msg.sender)[0][self.hook()]"),
+        # every member of a struct literal counts
+        (_STRUCT_DECLS, "self.e = [5]", "S(a=self.d, b=self.e).a[self.hook()]"),
+        (_STRUCT_DECLS, "self.e = [5]", "S(a=self.d, b=self.e).b[self.hook()]"),
+        (_STRUCT_DECLS, "self.e = [5]", "S(a=self.d, b=self.e).a[self.e.pop()]"),
+        (_STRUCT_DECLS, "self.e = [5]", "Outer(inner=S(a=self.d, b=self.e)).inner.a[self.hook()]"),
+    ],
+)
+def test_index_writing_base_rejected(decls, write, expr):
+    code = f"""
+{decls}
+
+@internal
+def hook() -> uint256:
+    {write}
+    return 0
+
+@external
+def foo() -> uint256:
+    return {expr}
+    """
+    with pytest.raises(StructureException) as e:
+        compile_code(code, output_formats=["annotated_ast_dict"])
+    assert e.value.message == _WRITE_MSG
+    assert e.value.hint == _HINT
+    assert e.value.annotations[0].node_source_code == expr
+
+
+@pytest.mark.parametrize("stmt", ["return x[x.pop()]", "x[x.pop()] = 1\n    return 0"])
+def test_index_popping_local_base_rejected(stmt):
+    code = f"""
+@external
+def foo() -> uint256:
+    x: DynArray[uint256, 4] = [1, 2]
+    {stmt}
+    """
+    with pytest.raises(StructureException) as e:
+        compile_code(code, output_formats=["annotated_ast_dict"])
+    assert e.value.message == _WRITE_MSG
+    assert e.value.hint == _HINT
+    assert e.value.annotations[0].node_source_code == "x[x.pop()]"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "self.d[extcall Target(msg.sender).f()]",
+        "self.d[self.calls_out()]",
+        "self.d[convert(create_forwarder_to(msg.sender), uint256) % 4]",
+        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32), uint256) % 4]",
+        "self.d[convert(raw_call(msg.sender, b'', max_outsize=32, is_static_call=False), uint256)]",
+        "self.d[P(a=0, b=extcall Target(msg.sender).f()).a]",
+    ],
+)
+def test_index_calling_out_rejected(expr):
+    code = f"""
+interface Target:
+    def f() -> uint256: nonpayable
+
+struct P:
+    a: uint256
+    b: uint256
+
+d: DynArray[uint256, 4]
+
+@internal
+def calls_out() -> uint256:
+    return extcall Target(msg.sender).f()
+
+@external
+def foo() -> uint256:
+    return {expr}
+    """
+    with pytest.raises(StructureException) as e:
+        compile_code(code, output_formats=["annotated_ast_dict"])
+    assert e.value.message == _CALL_MSG
+    assert e.value.hint == _HINT
+    assert e.value.annotations[0].node_source_code == expr
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "self.d[staticcall Target(self).f()]",
+        "self.d[convert(raw_call(self, method_id('f()'), max_outsize=32, is_static_call=True), uint256)]",  # noqa: E501
+    ],
+)
+def test_index_static_call_compiles(get_contract, expr):
+    # a static call can't modify `self.d`
+    code = f"""
+interface Target:
+    def f() -> uint256: view
+
+d: DynArray[uint256, 4]
+
+@external
+@view
+def f() -> uint256:
+    return 1
+
+@external
+def foo() -> uint256:
+    self.d = [10, 20]
+    return {expr}
+    """
+    assert get_contract(code).foo() == 20
+
+
+# a reentrant call can't modify memory, calldata or immutables
+_REENTRANT_TARGET = """
+interface Target:
+    def f() -> uint256: nonpayable
+
+@external
+def f() -> uint256:
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        _REENTRANT_TARGET + """
+@external
+def foo() -> uint256:
+    x: DynArray[uint256, 4] = [10, 20]
+    return x[extcall Target(self).f()]
+    """,
+        _REENTRANT_TARGET + """
+@external
+def foo(x: DynArray[uint256, 4] = [10, 20]) -> uint256:
+    return x[extcall Target(self).f()]
+    """,
+        _REENTRANT_TARGET + """
+X: immutable(uint256[2])
+
+@deploy
+def __init__():
+    X = [10, 20]
+
+@external
+def foo() -> uint256:
+    return X[extcall Target(self).f()]
+    """,
+    ],
+)
+def test_index_calling_out_non_state_base_compiles(get_contract, code):
+    assert get_contract(code).foo() == 20
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        # every call to `g` gets its own `x`
+        (
+            """
+interface Target:
+    def f() -> uint256: nonpayable
+
+def g(k: uint256) -> DynArray[uint256, 4]:
+    x: DynArray[uint256, 4] = [k, k + 5]
+    return x
+
+@external
+def f() -> uint256:
+    return 1
+
+@external
+def foo() -> uint256:
+    return self.g(7)[extcall Target(self).f()]
+    """,
+            12,
+        ),
+        (
+            """
+def g(k: uint256) -> DynArray[uint256, 4]:
+    x: DynArray[uint256, 4] = [1, 1]
+    x[0] = k
+    x.append(k + 9)
+    return x
+
+@external
+def foo() -> uint256:
+    return self.g(3)[self.g(0)[0] + 2]
+    """,
+            12,
+        ),
+    ],
+)
+def test_index_overlap_compiles(get_contract, code, expected):
+    assert get_contract(code).foo() == expected
+
+
+@pytest.mark.parametrize("experimental", [True, False])
+def test_index_identity_copy_compiles_pre_cancun(get_contract, experimental, evm_version):
+    # before cancun, legacy copies `x` with the identity precompile, a static
+    # call in the index
+    code = """
+d: DynArray[uint256, 4]
+
+@external
+def foo(x: Bytes[64]) -> uint256:
+    self.d = [10, 20, 30, 40]
+    return self.d[len(concat(x, x)) % 4]
+    """
+    target_fork = min(evm_version, "shanghai", key=EVM_VERSIONS.__getitem__)
+    settings = Settings(evm_version=target_fork, experimental_codegen=experimental)
+    assert get_contract(code, compiler_settings=settings).foo(b"abc") == 30
+
+
+@pytest.mark.parametrize(
+    "hook_body,get_body,expr,msg",
+    [
+        # an override in the index
+        ("return extcall Target(msg.sender).f()", "return []", "self.d[self.hook()]", _CALL_MSG),
+        ("lib.d = [7]\n    return 0", "return []", "self.d[self.hook()]", _WRITE_MSG),
+        # an override in the base
+        ("return 0", "return lib.d", "self.get()[extcall Target(msg.sender).f()]", _CALL_MSG),
+        ("return 0", "return lib.d", "self.get()[self.d.pop()]", _WRITE_MSG),
+    ],
+)
+def test_index_through_abstract_override_rejected(
+    make_input_bundle, hook_body, get_body, expr, msg
+):
+    lib = f"""
+interface Target:
+    def f() -> uint256: nonpayable
+
+d: DynArray[uint256, 4]
+
+@abstract
+def hook() -> uint256: ...
+
+@abstract
+def get() -> DynArray[uint256, 4]: ...
+
+def run() -> uint256:
+    return {expr}
+    """
+    code = f"""
+import lib
+
+initializes: lib
+
+interface Target:
+    def f() -> uint256: nonpayable
+
+@override(lib)
+def hook() -> uint256:
+    {hook_body}
+
+@override(lib)
+def get() -> DynArray[uint256, 4]:
+    {get_body}
+
+@external
+def foo() -> uint256:
+    return lib.run()
+    """
+    input_bundle = make_input_bundle({"lib.vy": lib})
+    with pytest.raises(StructureException) as e:
+        compile_code(code, input_bundle=input_bundle, output_formats=["annotated_ast_dict"])
+    assert e.value.message == msg
+    assert e.value.hint == _HINT
+    assert e.value.annotations[0].node_source_code == expr
 
 
 def test_dynarray_mutating_temporary_rejected():

@@ -13,7 +13,6 @@ from typing import Optional
 from vyper import ast as vy_ast
 from vyper.codegen_shared.abi_utils import calculate_type_for_external_return
 from vyper.codegen_shared.layout import has_length_word, punnable
-from vyper.codegen_shared.writeable_calls import contains_writeable_call
 from vyper.codegen_venom.abi import (
     abi_encode_to_buf,
     abi_encode_values_to_buf,
@@ -21,7 +20,11 @@ from vyper.codegen_venom.abi import (
 )
 from vyper.codegen_venom.arithmetic import apply_binop
 from vyper.exceptions import CodegenPanic, CompilerPanic, TypeCheckFailure, tag_exceptions
-from vyper.semantics.analysis.utils import get_expr_writes
+from vyper.semantics.analysis.local import (
+    augassign_calls_out,
+    augassign_writes_target,
+    contains_writeable_call,
+)
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import (
     VyperType,
@@ -46,12 +49,7 @@ from .eval_order import (
     expression_can_mutate_memory_or_storage,
     later_expressions_can_mutate_memory_or_storage,
 )
-from .expr import (
-    Expr,
-    get_referenced_variables,
-    is_unbounded_array_element,
-    is_unbounded_struct_member,
-)
+from .expr import Expr, is_unbounded_array_element, is_unbounded_struct_member
 from .packed_return import pack_value_with_payloads
 from .value import VyperValue
 
@@ -354,20 +352,9 @@ class Stmt:
         if not target_typ._is_prim_word:  # pragma: nocover
             raise TypeCheckFailure("AugAssign only valid for primitive types")
 
-        # GHSA-4w26-8p97-f4jp: the target is computed and bounds-checked
-        # before the RHS. Reject an RHS which could invalidate a complex
-        # variable used to derive that target.
-        rhs_writes = {access.variable for access in get_expr_writes(right_node)}
-        for var in get_referenced_variables(target):
-            if var.typ._is_prim_word:
-                continue
-            if var in rhs_writes or (
-                var.is_state_variable() and contains_writeable_call(right_node)
-            ):
-                # NOTE: should this be unreachable maybe it should be concrete error
-                # since it is exercised in
-                # tests/functional/codegen/features/testassignment.py:test_augassign_oob
-                raise CodegenPanic("unreachable")
+        # semantic analysis rejects these
+        assert not augassign_writes_target(target, right_node)
+        assert not augassign_calls_out(target, right_node)
 
         # Get target pointer (with location info)
         dst_ptr = self._get_target_ptr(target)

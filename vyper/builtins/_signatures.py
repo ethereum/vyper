@@ -89,11 +89,18 @@ class BuiltinFunctionT(VyperType):
     _return_type: Optional[VyperType] = None
     _equality_attrs = ("_id",)
     _is_terminus = False
+    _can_reenter_and_write: bool = False
     mutability: StateMutability = StateMutability.PURE
 
     @property
     def is_modifying(self) -> bool:
         return self.mutability > StateMutability.VIEW
+
+    def get_mutability_at_call_site(self, node: vy_ast.Call) -> StateMutability:
+        return self.mutability
+
+    def can_reenter_and_write(self, node: vy_ast.Call) -> bool:
+        return self._can_reenter_and_write
 
     # helper function to deal with TYPE_Ts
     def _validate_single(self, arg: vy_ast.VyperNode, expected_type: VyperType) -> None:

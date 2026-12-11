@@ -16,6 +16,7 @@ from vyper.exceptions import (
     ImmutableViolation,
     OverflowException,
     StateAccessViolation,
+    StructureException,
     TypeMismatch,
     UnknownAttribute,
 )
@@ -2338,8 +2339,9 @@ def foo() -> DynArray[DynArray[DynArray[uint256, 3], 3], 3]:
     return x
     """
 
-    with pytest.raises(CompilerPanic):
+    with pytest.raises(StructureException) as e:
         get_contract(code)
+    assert e.value.message == "Index writes a variable that the indexed value reads"
 
 
 def test_extend_popped_row(get_contract, tx_failed):

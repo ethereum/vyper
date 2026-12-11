@@ -23,7 +23,6 @@ from vyper.codegen_legacy.core import (
     make_setter,
     pop_dyn_array,
     potential_overlap,
-    read_write_overlap,
     sar,
     shl,
     shr,
@@ -43,7 +42,6 @@ from vyper.exceptions import (
     UnimplementedException,
     tag_exceptions,
 )
-from vyper.semantics.analysis.utils import get_expr_writes
 from vyper.semantics.types import (
     AddressT,
     BoolT,
@@ -61,7 +59,11 @@ from vyper.semantics.types import (
     is_type_t,
 )
 from vyper.semantics.types.bytestrings import _BytestringT
-from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT
+from vyper.semantics.types.function import (
+    ContractFunctionT,
+    MemberFunctionT,
+    get_expr_writes_with_overrides,
+)
 from vyper.semantics.types.shortcuts import BYTES32_T, UINT256_T
 from vyper.utils import DECIMAL_DIVISOR, bytes_to_int, is_checksum_encoded
 from vyper.warnings import VyperWarning, vyper_warn
@@ -86,7 +88,7 @@ class Expr:
             self.ir_node = fn()
             assert isinstance(self.ir_node, IRnode), self.ir_node
 
-        writes = set(access.variable for access in get_expr_writes(self.expr))
+        writes = set(access.variable for access in get_expr_writes_with_overrides(self.expr))
         self.ir_node._writes = writes
 
         self.ir_node.annotation = self.expr.get("node_source_code")
@@ -364,8 +366,6 @@ class Expr:
 
         elif is_array_like(sub.typ):
             index = Expr.parse_value_expr(self.expr.slice, self.context)
-            if read_write_overlap(sub, index):
-                raise CompilerPanic("risky overlap")
 
         elif is_tuple_like(sub.typ):
             # should we annotate expr.slice in the frontend with the

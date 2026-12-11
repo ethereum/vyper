@@ -19,8 +19,8 @@ from vyper.codegen_legacy.core import (
 )
 from vyper.codegen_legacy.expr import Expr
 from vyper.codegen_legacy.return_ import make_return_stmt
-from vyper.codegen_shared.writeable_calls import contains_writeable_call
 from vyper.exceptions import CodegenPanic, TypeCheckFailure, tag_exceptions
+from vyper.semantics.analysis.local import contains_writeable_call
 from vyper.semantics.types import DArrayT, ErrorT, TupleT
 from vyper.semantics.types.shortcuts import UINT256_T
 

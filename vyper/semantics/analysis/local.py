@@ -71,6 +71,8 @@ from vyper.semantics.types.function import (
     ContractFunctionT,
     MemberFunctionT,
     StateMutability,
+    get_expr_reads_with_overrides,
+    get_expr_writes_with_overrides,
     is_ellipsis_body,
 )
 from vyper.semantics.types.infinity import (
@@ -83,6 +85,7 @@ from vyper.semantics.types.infinity import (
     is_unbounded_sequence_type,
 )
 from vyper.semantics.types.utils import type_from_annotation
+from vyper.utils import OrderedSet
 
 
 def _modifies_unbounded_member_through_subscript(target: vy_ast.ExprNode) -> bool:
@@ -149,6 +152,97 @@ def _reaches_through_subscript(node: vy_ast.VyperNode) -> bool:
         node = node.value
 
     return False
+
+
+def index_writes_base(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
+    """Return True if evaluating `index` can write a variable read by `base`.
+
+    The check is per variable, not per member: popping `x.a` writes `x`.
+    """
+    base_reads = {a.variable for a in get_expr_reads_with_overrides(base)}
+    index_writes = {a.variable for a in get_expr_writes_with_overrides(index)}
+    return not base_reads.isdisjoint(index_writes)
+
+
+def contains_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool = False) -> bool:
+    """
+    Whether `node` can reach a call that may change state, including
+    through internal calls and the overrides of abstract callees. With
+    `include_unchecked`, calls whose state writes semantic analysis
+    doesn't see (a module's `__init__`, an `@abstract` function) count too.
+    """
+    if _emits_writeable_call(node, include_unchecked):
+        return True
+
+    functions: OrderedSet[ContractFunctionT] = OrderedSet()
+    for call in node.get_descendants(vy_ast.Call, include_self=True):
+        func_t = call.func._metadata.get("type")
+        if isinstance(func_t, ContractFunctionT) and func_t.is_internal:
+            callee = func_t.get_concrete_override()
+            functions.add(callee)
+            functions.update(callee.reachable_internal_functions)
+    return any(_emits_writeable_call(func_t.decl_node, include_unchecked) for func_t in functions)
+
+
+def _emits_writeable_call(node: vy_ast.VyperNode, include_unchecked: bool) -> bool:
+    if node.get_descendants(vy_ast.ExtCall, include_self=True):
+        return True
+
+    for call in node.get_descendants(vy_ast.Call, include_self=True):
+        func_t = call.func._metadata.get("type")
+        if hasattr(func_t, "can_reenter_and_write") and func_t.can_reenter_and_write(call):
+            return True
+        elif include_unchecked and isinstance(func_t, ContractFunctionT):
+            if func_t.is_constructor or func_t.is_abstract:
+                return True
+
+    return False
+
+
+def _reentrancy_can_modify(var: VarInfo) -> bool:
+    # a reentrant call can't modify memory, calldata, constants or immutables
+    return var.is_state_variable() and var.modifiability == Modifiability.MODIFIABLE
+
+
+def index_calls_out(base: vy_ast.ExprNode, index: vy_ast.ExprNode) -> bool:
+    """Return True if `index` can make a call which may modify a state
+    variable `base` reads, by reentering."""
+    return any(
+        _reentrancy_can_modify(a.variable) for a in get_expr_reads_with_overrides(base)
+    ) and contains_writeable_call(index)
+
+
+def get_referenced_variables(node: vy_ast.VyperNode) -> set:
+    """Return variables read while evaluating an expression."""
+    if isinstance(node, vy_ast.ExprNode):
+        # Ignore reads which were folded away at compile time.
+        node = node.reduced()
+    ret: set = set()
+    if isinstance(node, vy_ast.ExprNode) and node._expr_info is not None:
+        ret.update(access.variable for access in node._expr_info._reads)
+    for child in node._children:
+        ret |= get_referenced_variables(child)
+    return ret
+
+
+def _augassign_target_bases(target: vy_ast.ExprNode) -> set:
+    # the target is located before the right-hand side is evaluated; only
+    # the variables it is located in can be invalidated by the right-hand side
+    return {var for var in get_referenced_variables(target) if not var.typ._is_prim_word}
+
+
+def augassign_writes_target(target: vy_ast.ExprNode, value: vy_ast.ExprNode) -> bool:
+    """Return True if evaluating `value` can write a variable `target` is in."""
+    value_writes = {a.variable for a in get_expr_writes_with_overrides(value)}
+    return not _augassign_target_bases(target).isdisjoint(value_writes)
+
+
+def augassign_calls_out(target: vy_ast.ExprNode, value: vy_ast.ExprNode) -> bool:
+    """Return True if `value` can make a call which may modify a state
+    variable `target` is in, by reentering."""
+    return any(
+        _reentrancy_can_modify(var) for var in _augassign_target_bases(target)
+    ) and contains_writeable_call(value)
 
 
 def analyze_functions(vy_module: vy_ast.Module) -> None:
@@ -705,6 +799,21 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
     def visit_AugAssign(self, node):
         self._assign_helper(node)
         node.target._expr_info.typ.validate_numeric_op(node)
+
+        # GHSA-4w26-8p97-f4jp: the target is located before the right-hand
+        # side is evaluated, so the right-hand side must not move or shrink it
+        if augassign_writes_target(node.target, node.value):
+            raise StructureException(
+                "Right-hand side writes a variable that the target is in",
+                node,
+                hint="evaluate the right-hand side into a local variable first",
+            )
+        if augassign_calls_out(node.target, node.value):
+            raise StructureException(
+                "Right-hand side makes an external call, which may modify the target",
+                node,
+                hint="evaluate the right-hand side into a local variable first",
+            )
 
     def visit_Break(self, node):
         for_node = node.get_ancestor(vy_ast.For)
@@ -1321,17 +1430,8 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
                 self.visit(arg, arg_type)
         else:
             # builtin functions and interfaces
-            if self.function_analyzer and hasattr(func_type, "mutability"):
-                from vyper.builtins.functions import RawCall
-
-                if isinstance(func_type, RawCall):
-                    # as opposed to other functions, raw_call's mutability
-                    # depends on its arguments, so we need to determine
-                    # it at each call site.
-                    mutability = func_type.get_mutability_at_call_site(node)
-                else:
-                    mutability = func_type.mutability
-                self._check_call_mutability(mutability)
+            if self.function_analyzer and hasattr(func_type, "get_mutability_at_call_site"):
+                self._check_call_mutability(func_type.get_mutability_at_call_site(node))
 
             arg_types = func_type.infer_arg_types(node, expected_return_typ=typ)  # type: ignore
             for arg, arg_type in zip(node.args, arg_types):
@@ -1437,6 +1537,23 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
 
         self.visit(node.value, base_type)
         self.visit(node.slice, index_type)
+
+        # the value read would depend on whether the base or the index is
+        # evaluated first
+        if index_writes_base(node.value, node.slice):
+            raise StructureException(
+                "Index writes a variable that the indexed value reads",
+                node,
+                hint="evaluate the index into a local variable first",
+            )
+        # like legacy codegen, leave HashMaps out of this check, so that e.g.
+        # `self.balances[extcall token.mint()]` compiles
+        if isinstance(base_type, (SArrayT, DArrayT)) and index_calls_out(node.value, node.slice):
+            raise StructureException(
+                "Index makes an external call, which may modify the indexed array",
+                node,
+                hint="evaluate the index into a local variable first",
+            )
 
     def visit_Tuple(self, node: vy_ast.Tuple, typ: VyperType) -> None:
         if isinstance(typ, TYPE_T):
