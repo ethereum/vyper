@@ -628,7 +628,16 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
         # check mutability of the function
         self._handle_modification(node.target)
 
-        self.expr_visitor.visit(node.value, target.typ)
+        value_typ = target.typ
+        if isinstance(node, vy_ast.AugAssign) and isinstance(
+            node.op, (vy_ast.LShift, vy_ast.RShift)
+        ):
+            # as in `x << n`, the amount is any unsigned integer, whatever
+            # the type of the value being shifted
+            validate_expected_type(node.value, IntegerT.unsigneds())
+            value_typ = get_possible_types_from_node(node.value).pop()
+
+        self.expr_visitor.visit(node.value, value_typ)
         self.expr_visitor.visit(node.target, target.typ)
 
     def _handle_modification(self, target: vy_ast.ExprNode):

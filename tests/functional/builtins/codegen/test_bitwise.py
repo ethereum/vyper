@@ -287,6 +287,53 @@ def _shl(x: uint256) -> uint256:
     assert c._shl(80) == 640
 
 
+@pytest.mark.parametrize("op", ["<<", ">>"])
+@pytest.mark.parametrize("typ", ["uint256", "int256", "bytes32"])
+@pytest.mark.parametrize("amount_typ", ["uint8", "uint256"])
+def test_augassign_shift(get_contract, op, typ, amount_typ):
+    # GH 4820: `x <<= y` takes the same amounts as `x << y`, i.e. any
+    # unsigned integer, not only amounts of the type of `x`
+    code = f"""
+s: {typ}
+
+@external
+def binop(x: {typ}, y: {amount_typ}) -> {typ}:
+    return x {op} y
+
+@external
+def augassign(x: {typ}, y: {amount_typ}) -> {typ}:
+    z: {typ} = x
+    z {op}= y
+    return z
+
+@external
+def augassign_storage(x: {typ}, y: {amount_typ}) -> {typ}:
+    self.s = x
+    self.s {op}= y
+    return self.s
+
+@external
+def augassign_literal(x: {typ}) -> {typ}:
+    z: {typ} = x
+    z {op}= 3
+    return z
+    """
+    c = get_contract(code)
+
+    if typ == "bytes32":
+        values = [b"\x01" * 32, b"\x80" + b"\x00" * 31]
+    elif typ == "int256":
+        values = [126416208461208640982146408124, -126416208461208640982146408124]
+    else:
+        values = [126416208461208640982146408124, 2**256 - 1]
+
+    for x in values:
+        for y in (0, 1, 3, 255):
+            assert c.augassign(x, y) == c.binop(x, y)
+            assert c.augassign_storage(x, y) == c.binop(x, y)
+        assert c.augassign_literal(x) == c.binop(x, 3)
+
+
 fail_list = [
     (
         # cannot shift by non-uint bits
@@ -322,6 +369,63 @@ def foo(x: uint256, y: int128) -> uint256:
     return x << y
     """,
         TypeMismatch,
+    ),
+    (
+        # cannot shift by non-uint bits
+        """
+@external
+def foo(x: bytes32, y: bytes32) -> bytes32:
+    z: bytes32 = x
+    z <<= y
+    return z
+    """,
+        TypeMismatch,
+    ),
+    (
+        # cannot shift by non-uint bits
+        """
+@external
+def foo(x: int256, y: int256) -> int256:
+    z: int256 = x
+    z >>= y
+    return z
+    """,
+        TypeMismatch,
+    ),
+    (
+        # cannot shift by non-uint bits
+        """
+@external
+def foo(x: bytes32) -> bytes32:
+    z: bytes32 = x
+    z >>= z
+    return z
+    """,
+        TypeMismatch,
+    ),
+    (
+        # cannot shift by non-uint bits
+        """
+N: constant(int256) = 3
+
+@external
+def foo(x: int256) -> int256:
+    z: int256 = x
+    z <<= N
+    return z
+    """,
+        TypeMismatch,
+    ),
+    (
+        # cannot shift non-uint256/int256 argument
+        """
+@external
+def foo(x: uint8, y: uint256) -> uint8:
+    z: uint8 = x
+    z <<= y
+    return z
+    """,
+        InvalidOperation,
     ),
     (
         # cannot left shift by more than 256 bits
