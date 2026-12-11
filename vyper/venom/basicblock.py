@@ -6,11 +6,12 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence, Union
 
 import vyper.venom.effects as effects
-from vyper.codegen.ir_node import IRnode
+from vyper.evm.opcodes import get_opcodes
 from vyper.exceptions import CompilerPanic
 from vyper.utils import OrderedSet
 
 if TYPE_CHECKING:
+    from vyper.ast.nodes import VyperNode
     from vyper.venom.function import IRFunction
 
 # instructions which can terminate a basic block
@@ -110,6 +111,81 @@ NO_OUTPUT_INSTRUCTIONS = frozenset(
         "jnz",
         "log",
         "nop",
+    ]
+)
+
+ONE_TO_ONE_INSTRUCTIONS = frozenset(
+    [
+        "revert",
+        "coinbase",
+        "calldatasize",
+        "calldatacopy",
+        "mcopy",
+        "calldataload",
+        "gas",
+        "gasprice",
+        "gaslimit",
+        "chainid",
+        "address",
+        "origin",
+        "number",
+        "extcodesize",
+        "extcodehash",
+        "codecopy",
+        "extcodecopy",
+        "returndatasize",
+        "returndatacopy",
+        "callvalue",
+        "selfbalance",
+        "sload",
+        "sstore",
+        "mload",
+        "mstore",
+        "tload",
+        "tstore",
+        "timestamp",
+        "caller",
+        "blockhash",
+        "selfdestruct",
+        "signextend",
+        "stop",
+        "shr",
+        "shl",
+        "sar",
+        "and",
+        "xor",
+        "or",
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "smul",
+        "sdiv",
+        "mod",
+        "smod",
+        "exp",
+        "addmod",
+        "mulmod",
+        "eq",
+        "iszero",
+        "not",
+        "lt",
+        "gt",
+        "slt",
+        "sgt",
+        "create",
+        "create2",
+        "balance",
+        "call",
+        "staticcall",
+        "delegatecall",
+        "codesize",
+        "basefee",
+        "blobhash",
+        "blobbasefee",
+        "prevrandao",
+        "difficulty",
+        "invalid",
     ]
 )
 
@@ -268,7 +344,7 @@ class IRInstruction:
     _outputs: list[IRVariable]
     parent: IRBasicBlock
     annotation: Optional[str]
-    ast_source: Optional[IRnode]
+    ast_source: Optional[VyperNode]
     error_msg: Optional[str]
     memory_read_max_size: Optional[int]
 
@@ -321,6 +397,10 @@ class IRInstruction:
     @property
     def is_param(self) -> bool:
         return self.opcode in PARAM_INSTRUCTIONS
+
+    @property
+    def is_evm_inst(self) -> bool:
+        return self.opcode in ONE_TO_ONE_INSTRUCTIONS
 
     @property
     def is_pseudo(self) -> bool:
@@ -461,9 +541,10 @@ class IRInstruction:
             # getfmp/setfmp lower to assigns of the threaded FMP variable
             return 1
         if self.opcode == "initial_fmp":
-            # Pure value: repeated initial_fmp instructions intentionally may
-            # CSE together. Lowers to PUSH {initial_fmp_value}; typical values
-            # fit in PUSH1 (2 bytes) but may grow for large static frames.
+            # Pure value: repeated initial_fmp instructions with the same
+            # bound intentionally may CSE together. Lowers to
+            # PUSH {initial_fmp_value}; typical values fit in PUSH1 (2 bytes)
+            # but may grow for large static frames.
             return 2
         if self.opcode == "dalloca":
             # `dalloca` is high-level sugar and is eliminated by FmpLoweringPass
@@ -474,14 +555,81 @@ class IRInstruction:
             return 2  # DUP2 ADD
         return 2
 
-    def get_ast_source(self) -> Optional[IRnode]:
+    @property
+    def gas_cost(self) -> int:
+        """Approximate local gas cost, not a bound on execution gas.
+
+        Uses the active fork's opcode costs and estimates pseudo-instructions
+        from their lowering. Excludes general operand preparation, stack
+        scheduling, dynamic charges (including memory expansion), and callee
+        execution. Branch costs are before fallthrough optimization; assertions
+        count only their successful path.
+        """
+        opcode = self.opcode
+        opcodes = get_opcodes()
+
+        def gas(opcode: str) -> int:
+            return opcodes[opcode.upper()][3]
+
+        if self.is_evm_inst:
+            # Signed and unsigned multiplication use the same EVM instruction.
+            return gas("mul" if opcode == "smul" else opcode)
+        elif opcode in ("alloca", "initial_fmp", "assign", "offset"):
+            # Model a materialized value as one PUSH (or DUP for an assign).
+            return gas("push1")
+        elif opcode == "bump":
+            return gas("dup2") + gas("add")
+        elif opcode == "dalloca":
+            # ceil32(size), followed by bump: PUSH1 31 ADD PUSH1 31 NOT AND DUP2 ADD.
+            return 2 * gas("push1") + 2 * gas("add") + gas("not") + gas("and") + gas("dup2")
+        elif opcode == "dret":
+            # Only the return jump; packing/copying depends on the dynamic payload.
+            return gas("jump")
+        elif opcode in ("getfmp", "setfmp") or self.is_param:
+            return 0
+        elif opcode in ("dbname", "phi", "nop"):
+            return 0
+        elif opcode == "jnz":
+            # Include the false-path jump (the more expensive local path).
+            return 2 * gas("push1") + gas("jumpi") + gas("jump")
+        elif opcode == "jmp":
+            return gas("push1") + gas("jump")
+        elif opcode == "invoke":
+            # Push return PC and callee address; include the return JUMPDEST.
+            return 2 * gas("push1") + gas("jump") + gas("jumpdest")
+        elif opcode in ("djmp", "ret", "retfmp"):
+            return gas("jump")
+        elif opcode in ("return", "sha3"):
+            return gas(opcode)
+        elif opcode == "assert":
+            return gas("iszero") + gas("push1") + gas("jumpi")
+        elif opcode == "assert_unreachable":
+            return gas("push1") + gas("jumpi") + gas("jumpdest")
+        elif opcode == "log":
+            topic_count = self.operands[0]
+            assert isinstance(topic_count, IRLiteral) and 0 <= topic_count.value <= 4
+            return gas(f"log{topic_count.value}")
+        elif opcode == "iload":
+            return gas("mload")
+        elif opcode == "istore":
+            return gas("swap1") + gas("mstore")
+        elif opcode == "dload":
+            return gas("add") + gas("codecopy") + gas("mload")
+        elif opcode == "dloadbytes":
+            return gas("add") + gas("codecopy")
+        elif opcode in TEST_INSTRUCTIONS:  # pragma: nocover
+            return 0
+        else:
+            raise CompilerPanic(f"Unknown opcode: {opcode}")
+
+    def get_ast_source(self) -> Optional[VyperNode]:
         if self.ast_source:
             return self.ast_source
         idx = self.parent.instructions.index(self)
         for inst in reversed(self.parent.instructions[:idx]):
             if inst.ast_source:
                 return inst.ast_source
-        return self.parent.parent.ast_source
+        return None
 
     def copy(self) -> IRInstruction:
         ret = IRInstruction(self.opcode, self.operands.copy(), self.get_outputs())
@@ -588,7 +736,9 @@ class IRBasicBlock:
         /,
         *args: Union[IROperand, int],
         ret: Optional[IRVariable] = None,
-        annotation: str = None,
+        annotation: Optional[str] = None,
+        ast_source: Optional[VyperNode] = None,
+        error_msg: Optional[str] = None,
     ) -> Optional[IRVariable]:
         """
         Append an instruction to the basic block
@@ -609,8 +759,8 @@ class IRBasicBlock:
 
         inst = IRInstruction(opcode, inst_args, outputs)
         inst.parent = self
-        inst.ast_source = self.parent.ast_source
-        inst.error_msg = self.parent.error_msg
+        inst.ast_source = ast_source
+        inst.error_msg = error_msg
         inst.annotation = annotation
         self.instructions.append(inst)
         return ret
@@ -631,7 +781,11 @@ class IRBasicBlock:
         return ret
 
     def append_invoke_instruction(
-        self, args: Sequence[IROperand | int], returns: int = 0
+        self,
+        args: Sequence[Union[IROperand, int]],
+        returns: int = 0,
+        ast_source: Optional[VyperNode] = None,
+        error_msg: Optional[str] = None,
     ) -> list[IRVariable]:
         """
         Append an invoke to the basic block. Always returns a list of output variables.
@@ -648,8 +802,8 @@ class IRBasicBlock:
 
         inst = IRInstruction("invoke", inst_args, outputs)
         inst.parent = self
-        inst.ast_source = self.parent.ast_source
-        inst.error_msg = self.parent.error_msg
+        inst.ast_source = ast_source
+        inst.error_msg = error_msg
         self.instructions.append(inst)
         return outputs
 
@@ -660,11 +814,6 @@ class IRBasicBlock:
             assert not self.is_terminated, (self, instruction)
             index = len(self.instructions)
         instruction.parent = self
-        fn = self.parent
-        if fn.ast_source is not None:
-            instruction.ast_source = fn.ast_source
-        if fn.error_msg is not None:
-            instruction.error_msg = fn.error_msg
         self.instructions.insert(index, instruction)
 
     def clear_nops(self) -> None:

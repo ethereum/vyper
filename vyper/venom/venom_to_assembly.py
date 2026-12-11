@@ -2,16 +2,21 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from vyper.evm.assembler.instructions import CONST, CONSTREF, DATA_ITEM, PUSH, PUSH_OFST, DataHeader
-from vyper.evm.opcodes import get_opcodes
-from vyper.exceptions import CompilerPanic
-from vyper.ir.compile_ir import (
+from vyper.evm.assembler.instructions import (
+    CONST,
+    CONSTREF,
+    DATA_ITEM,
+    PUSH,
+    PUSH_OFST,
     PUSHLABEL,
     AssemblyInstruction,
+    DataHeader,
     Label,
     TaggedInstruction,
-    optimize_assembly,
 )
+from vyper.evm.assembler.optimizer import optimize_assembly
+from vyper.evm.opcodes import get_opcodes
+from vyper.exceptions import CompilerPanic
 from vyper.utils import OrderedSet, ceil32, wrap256
 from vyper.venom.analysis import (
     CFGAnalysis,
@@ -21,6 +26,7 @@ from vyper.venom.analysis import (
     LivenessAnalysis,
 )
 from vyper.venom.basicblock import (
+    ONE_TO_ONE_INSTRUCTIONS,
     PSEUDO_INSTRUCTION,
     TEST_INSTRUCTIONS,
     IRBasicBlock,
@@ -39,82 +45,6 @@ DEBUG_SHOW_COST = False
 if DEBUG_SHOW_COST:
     import sys
 
-# instructions which map one-to-one from venom to EVM
-_ONE_TO_ONE_INSTRUCTIONS = frozenset(
-    [
-        "revert",
-        "coinbase",
-        "calldatasize",
-        "calldatacopy",
-        "mcopy",
-        "calldataload",
-        "gas",
-        "gasprice",
-        "gaslimit",
-        "chainid",
-        "address",
-        "origin",
-        "number",
-        "extcodesize",
-        "extcodehash",
-        "codecopy",
-        "extcodecopy",
-        "returndatasize",
-        "returndatacopy",
-        "callvalue",
-        "selfbalance",
-        "sload",
-        "sstore",
-        "mload",
-        "mstore",
-        "tload",
-        "tstore",
-        "timestamp",
-        "caller",
-        "blockhash",
-        "selfdestruct",
-        "signextend",
-        "stop",
-        "shr",
-        "shl",
-        "sar",
-        "and",
-        "xor",
-        "or",
-        "add",
-        "sub",
-        "mul",
-        "div",
-        "smul",
-        "sdiv",
-        "mod",
-        "smod",
-        "exp",
-        "addmod",
-        "mulmod",
-        "eq",
-        "iszero",
-        "not",
-        "lt",
-        "gt",
-        "slt",
-        "sgt",
-        "create",
-        "create2",
-        "balance",
-        "call",
-        "staticcall",
-        "delegatecall",
-        "codesize",
-        "basefee",
-        "blobhash",
-        "blobbasefee",
-        "prevrandao",
-        "difficulty",
-        "invalid",
-    ]
-)
-
 
 def _revert_postamble() -> list[AssemblyInstruction]:
     # note: PUSH(0) is evm version dependent (PUSH0 is only available from
@@ -123,10 +53,11 @@ def _revert_postamble() -> list[AssemblyInstruction]:
     return [Label("revert"), *PUSH(0), "DUP1", "REVERT"]
 
 
-# Name of the assembler-level CONST used by the `initial_fmp` Venom opcode.
-# The CONST is declared at the end of assembly generation (after spill
-# analysis completes) and resolved at assembly time.
-_INITIAL_FMP_CONST = "__initial_fmp__"
+# Name of the assembler-level CONST used by `initial_fmp <bound>`. The CONST
+# is declared at the end of assembly generation (after spill analysis
+# completes) and resolved at assembly time.
+def _initial_fmp_const(bound: int) -> str:
+    return f"__initial_fmp_{bound}__"
 
 
 class _DeadStackItem(IROperand):
@@ -201,7 +132,7 @@ class VenomCompiler:
         self.label_counter = 0
         self.visited_basicblocks = OrderedSet()
         self.spiller = StackSpiller(ctx)
-        self._uses_initial_fmp_const = False
+        self._initial_fmp_bounds: OrderedSet[int] = OrderedSet()
         self._analyses_cache: IRAnalysesCache | None = None
         self._stack_cleanup_safety: StackCleanupSafety | None = None
         self._function_peak_stack_heights: dict[IRFunction, int] = {}
@@ -214,7 +145,7 @@ class VenomCompiler:
         self.visited_basicblocks = OrderedSet()
         self.label_counter = 0
         self.spiller.reset_for_codegen()
-        self._uses_initial_fmp_const = False
+        self._initial_fmp_bounds = OrderedSet()
         self._analyses_cache = None
         self._stack_cleanup_safety = None
         self._function_peak_stack_heights = {}
@@ -247,16 +178,17 @@ class VenomCompiler:
             self._stack_cleanup_safety = None
             self.spiller.set_current_function(None)
 
-        # Declare the initial-FMP CONST if anything referenced it (the
-        # entry function's FMP root is an explicit `initial_fmp`
-        # instruction, lowered to a CONSTREF push below). The declaration
-        # must sit in the assembly stream before resolve_symbols runs; its
-        # value is known now that all per-function codegen (and spill
-        # analysis) has completed.
-        if self._uses_initial_fmp_const:
-            asm = [CONST(_INITIAL_FMP_CONST, self._initial_fmp_value())] + asm
-
         asm.extend(_revert_postamble())
+
+        # Declare the initial-FMP CONSTs referenced (the entry function's FMP
+        # roots are explicit `initial_fmp` instructions, lowered to CONSTREF
+        # pushes below). The declarations must sit in the assembly stream
+        # before resolve_symbols runs; their values are known now that all
+        # per-function codegen (and spill analysis) has completed. They emit
+        # no bytes and are kept after the code, next to the data segment.
+        for bound in self._initial_fmp_bounds:
+            asm.append(CONST(_initial_fmp_const(bound), self._initial_fmp_value(bound)))
+
         # Append data segment
         for data_section in self.ctx.data_segment:
             label = data_section.label
@@ -277,16 +209,16 @@ class VenomCompiler:
 
         return asm
 
-    def _initial_fmp_value(self) -> int:
-        # Initial FMP must live above every function's static frame
-        # AND above every function's spill region. Spill regions start above
-        # the largest static frame and are disjoint between functions;
-        # `peak_spill_end` tracks the end of the last allocated region.
-        # Placing the initial FMP at or above that value guarantees that the
-        # dynamic allocation region never aliases with a spill area.
-        eoms = [self.ctx.mem_allocator.fn_eom.get(fn, 0) for fn in self.ctx.functions.values()]
-        max_eom = max(eoms, default=0)
-        return ceil32(max(max_eom, self.spiller.peak_spill_end))
+    def _initial_fmp_value(self, bound: int) -> int:
+        # `bound` is the static memory end of the root's region, computed
+        # by FmpLoweringPass. The spill end is zero when nothing spills;
+        # otherwise StackSpiller places every spill slot above every
+        # function's static frame. Spill slots are not tracked per region,
+        # so any spill raises every root to the spill end.
+        spill_end = self.spiller.peak_spill_end
+        max_eom = max(self.ctx.mem_allocator.fn_eom.values(), default=0)
+        assert spill_end == 0 or spill_end >= max_eom, (spill_end, max_eom)
+        return ceil32(max(bound, spill_end))
 
     def _stack_reorder(
         self,
@@ -363,8 +295,9 @@ class VenomCompiler:
         target_op: IROperand,
         depth: int,
         dry_run: bool,
+        reach: int = -16,
     ) -> None:
-        while depth < -16:
+        while depth < reach:
             candidate_depth = self._select_spill_candidate(stack, stack_ops, depth)
             if candidate_depth is None:
                 return
@@ -390,6 +323,34 @@ class VenomCompiler:
                 continue
             return depth
         return None
+
+    def _values_to_keep_in_place(self, inst: IRInstruction, stack: StackModel) -> list[IROperand]:
+        """
+        The values that stay on the stack when values are spilled to bring
+        an operand of `inst` within DUP16 reach.
+
+        A spilled value comes back on top of the stack at its next use, and
+        not every consumer can put it back with plain swaps.
+        """
+        bb = inst.parent
+
+        # `_stack_reorder` places operand i of n at depth -(n - 1 - i) and
+        # SWAP16 reaches depth -16: an instruction gets all its operands
+        # swapped into place only if it has at most 17 of them on the stack.
+        # of the instructions that can have more, an `invoke` has all its
+        # operands but the target label there, and a `ret` its return values
+        # and the return pc. as long as the block has such an instruction
+        # ahead, the whole stack stays.
+        idx = bb.instructions.index(inst)
+        for later in bb.instructions[idx:]:
+            if len(list(later.get_non_label_operands())) > 17:
+                return stack._stack.copy()
+
+        # a jmp into a join point restores the stack layout of the join, in
+        # which a value that is live out of the block can be expected at any
+        # depth. these values stay.
+        live_out = self.liveness.out_vars(bb)
+        return [item for item in stack._stack if item in live_out]
 
     def _emit_input_operands(
         self,
@@ -430,6 +391,18 @@ class VenomCompiler:
                 continue
 
             if op in next_liveness:
+                depth = stack.get_depth(op)
+                if depth < -15:
+                    # out of DUP16 reach. spill values above `op` until their
+                    # next use: dup() would spill and reload them around this
+                    # one DUP, leaving `op` as deep for its next copy. values
+                    # that have to keep their place are not spilled; if that
+                    # leaves `op` out of reach, dup() spills and reloads what
+                    # is still above it.
+                    keep = self._values_to_keep_in_place(inst, stack)
+                    self._reduce_depth_via_spill(
+                        assembly, stack, spilled, ops + keep, op, depth, dry_run=False, reach=-15
+                    )
                 self.dup_op(assembly, stack, op)
 
             # guaranteed by store expansion
@@ -617,7 +590,15 @@ class VenomCompiler:
 
         ref.extend(asm)
 
+        # each successor starts from this block's spill slots, like `stack`
+        # and `spilled`: a slot freed while generating one successor may
+        # still hold a live spill on entry to the next one. a slot allocated
+        # fresh on one successor's path is free again on the next: none is
+        # live on entry to it, and a join point is entered with every live
+        # value on the stack.
+        spill_state = self.spiller.snapshot()
         for bb in self.cfg.cfg_out(basicblock):
+            self.spiller.restore(spill_state)
             self._generate_evm_for_basicblock_r(
                 ref, bb, stack.copy(), spilled.copy(), stack_height_bound
             )
@@ -734,6 +715,9 @@ class VenomCompiler:
             log_topic_count = inst.operands[0].value
             assert log_topic_count in [0, 1, 2, 3, 4], "Invalid topic count"
             operands = inst.operands[1:]
+        elif opcode == "initial_fmp":
+            # the bound is an immediate, not a stack operand
+            operands = []
         elif opcode == "ret":
             # Schedule all operands (return values + return_pc) to ensure correct stack order.
             # IR convention: rightmost operand (return_pc) at TOS, values below.
@@ -753,6 +737,11 @@ class VenomCompiler:
             # SingleUseExpansion copies phi operands that are live past the phi
             assert to_be_replaced not in next_liveness
             stack.poke(depth, ret)
+            # a dead phi (e.g. its only use was removed by a late
+            # SimplifyCFGPass) must be popped like any other dead output,
+            # otherwise its incoming value is stranded on the stack.
+            if not skip_pops and ret not in next_liveness:
+                self.popmany(assembly, [ret], stack)
             return apply_line_numbers(inst, assembly)
 
         if opcode == "offset":
@@ -810,7 +799,7 @@ class VenomCompiler:
             stack.push(out)
 
         # Step 5: Emit the EVM instruction(s)
-        if opcode in _ONE_TO_ONE_INSTRUCTIONS:
+        if opcode in ONE_TO_ONE_INSTRUCTIONS:
             assembly.append(opcode.upper())
         elif opcode == "alloca":
             pass
@@ -831,8 +820,12 @@ class VenomCompiler:
             # Lowers to a deferred PUSH of the initial FMP value. We emit a
             # CONSTREF here and declare the CONST with the final value once
             # all per-function codegen (and spill analysis) has completed.
-            assembly.append(PUSH_OFST(CONSTREF(_INITIAL_FMP_CONST), 0))
-            self._uses_initial_fmp_const = True
+            (bound,) = inst.operands
+            # FmpLoweringPass emits a literal, SingleUseExpansion leaves it
+            # in place and check_venom rejects a non-literal
+            assert isinstance(bound, IRLiteral), inst
+            assembly.append(PUSH_OFST(CONSTREF(_initial_fmp_const(bound.value)), 0))
+            self._initial_fmp_bounds.add(bound.value)
         elif opcode in ("param", "fmp_param", "retpc_param"):
             # names for entry stack slots; all three assemble identically
             # (no code emitted)

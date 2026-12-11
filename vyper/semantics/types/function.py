@@ -45,6 +45,10 @@ from vyper.semantics.types.utils import type_from_abi, type_from_annotation
 from vyper.utils import OrderedSet, keccak256
 from vyper.warnings import Deprecation, vyper_warn
 
+# TODO: Forbid `self`/`Self`/... everywhere, would be a breaking change
+RESERVED_PARAM_NAMES = ("self",)
+KWARG_PARAM_NAMES = ("gas", "value", "skip_contract_check", "default_return_value")
+
 
 @dataclass
 class _FunctionArg:
@@ -360,7 +364,9 @@ class ContractFunctionT(VyperType):
                 "Default functions cannot appear in interfaces", funcdef
             )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_interface=True)
+        positional_args, keyword_args = _parse_args(
+            funcdef, FunctionVisibility.EXTERNAL, is_interface=True
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -435,7 +441,9 @@ class ContractFunctionT(VyperType):
                 "Default functions cannot appear in interfaces", funcdef
             )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_interface=True)
+        positional_args, keyword_args = _parse_args(
+            funcdef, FunctionVisibility.EXTERNAL, is_interface=True
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -493,7 +501,9 @@ class ContractFunctionT(VyperType):
                     *decorators.override_nodes,
                 )
 
-        positional_args, keyword_args = _parse_args(funcdef, is_abstract=is_abstract)
+        positional_args, keyword_args = _parse_args(
+            funcdef, function_visibility, is_abstract=is_abstract
+        )
 
         return_type = _parse_return_type(funcdef)
 
@@ -1083,7 +1093,10 @@ def _parse_decorators(funcdef: vy_ast.FunctionDef) -> _ParsedDecorators:
 
 
 def _parse_args(
-    funcdef: vy_ast.FunctionDef, is_interface: bool = False, is_abstract: bool = False
+    funcdef: vy_ast.FunctionDef,
+    visibility: FunctionVisibility,
+    is_interface: bool = False,
+    is_abstract: bool = False,
 ) -> tuple[list[PositionalArg], list[KeywordArg]]:
     argnames = set()  # for checking uniqueness
     n_total_args = len(funcdef.args.args)
@@ -1092,24 +1105,27 @@ def _parse_args(
     positional_args = []
     keyword_args = []
 
+    # internal function args live in memory, everything else comes from calldata
+    if visibility == FunctionVisibility.INTERNAL:
+        location = DataLocation.MEMORY
+    else:
+        location = DataLocation.CALLDATA
+
     for i, arg in enumerate(funcdef.args.args):
         argname = arg.arg
-        if argname in ("gas", "value", "skip_contract_check", "default_return_value"):
-            raise ArgumentException(
-                f"Cannot use '{argname}' as a variable name in a function input", arg
-            )
+        if argname in RESERVED_PARAM_NAMES or argname in KWARG_PARAM_NAMES:
+            raise ArgumentException(f"Cannot use '{argname}' as a parameter name", arg)
         if argname in argnames:
-            raise ArgumentException(f"Function contains multiple inputs named {argname}", arg)
+            raise ArgumentException(f"Function contains multiple parameters named {argname}", arg)
 
         if arg.annotation is None:
-            raise ArgumentException(f"Function argument '{argname}' is missing a type", arg)
+            raise ArgumentException(f"Function parameter '{argname}' is missing a type", arg)
 
-        type_ = type_from_annotation(arg.annotation, DataLocation.CALLDATA)
+        type_ = type_from_annotation(arg.annotation, location)
         if not is_runtime_sizable_type(type_):
-            raise StructureException(
-                "Function arguments cannot contain unbounded sequence types inside aggregate types",
-                arg.annotation,
-            )
+            msg = "Function parameters cannot contain unbounded sequence types"
+            msg += " inside aggregate types"
+            raise StructureException(msg, arg.annotation)
 
         if i < n_positional_args:
             positional_args.append(PositionalArg(argname, type_, ast_source=arg))
@@ -1133,7 +1149,7 @@ def _parse_args(
                 )
 
             if get_modifiability(value) > Modifiability.RUNTIME_CONSTANT:
-                raise StateAccessViolation("Value must be a literal or environment variable", value)
+                raise StateAccessViolation("Value must be immutable or constant", value)
 
             if not isinstance(value, vy_ast.Ellipsis):
                 validate_expected_type(value, type_)

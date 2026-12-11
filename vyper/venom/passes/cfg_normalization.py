@@ -43,6 +43,15 @@ class CFGNormalization(IRPass):
         split_bb = IRBasicBlock(split_label, fn)
 
         pred_terminal = pred_bb.instructions[-1]
+        if pred_terminal.opcode == "djmp":
+            # a djmp jumps through a table in the data segment, which
+            # must agree with the djmp's label operands. nothing ties a
+            # table to its djmp, so the table entries can only be
+            # attributed to this edge if no other djmp targets bb.
+            djmp_preds = [p for p in self.cfg.cfg_in(bb) if p.instructions[-1].opcode == "djmp"]
+            if len(djmp_preds) > 1:
+                raise CompilerPanic(f"multiple djmps target {bb.label}")
+            self._replace_data_labels({bb.label: split_label})
         pred_terminal.replace_label_operands({bb.label: split_label})
 
         # variables referenced in the phi node from pred_bb might be defined
