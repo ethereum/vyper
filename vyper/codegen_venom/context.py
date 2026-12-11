@@ -922,8 +922,8 @@ class VenomCodegenContext:
             word_count = IRLiteral(typ.count * elem_words)
 
         dst = self.allocate_scratch(b.mul(word_count, IRLiteral(32)))
-        load_fn = b.sload if location == DataLocation.STORAGE else b.tload
-        self._word_copy_loop(slot, dst, word_count, load_fn, b.mstore, 1, 32, "snapshot")
+        # Keep the element stride, but only load live data within each element.
+        self._load_slots_to_memory(slot, dst, typ, location == DataLocation.TRANSIENT)
         return self.dynamic_memory_value(dst, typ)
 
     def ensure_memory_layout(

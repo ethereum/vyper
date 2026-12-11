@@ -526,6 +526,32 @@ def bump() -> uint256:
     assert c.foo() == 8
 
 
+def test_storage_overlap_nested_dynamic_elements(get_contract, experimental_codegen):
+    if not experimental_codegen:
+        pytest.xfail("legacy codegen still rejects risky subscript overlap")
+
+    code = """
+a: DynArray[DynArray[DynArray[uint256, 10000], 1], 1]
+
+@external
+def setup():
+    self.a = [[[7, 8]]]
+
+@external
+def foo() -> uint256:
+    return self.a[0][self.bump()][1]
+
+@internal
+def bump() -> uint256:
+    self.a[0][0][1] = 100
+    return 0
+    """
+    c = get_contract(code)
+    c.setup()
+    # Only charge the read against this limit. A flat snapshot reads 10000 slots.
+    assert c.foo(gas=2_000_000) == 8
+
+
 @pytest.mark.parametrize("location", LOCATIONS)
 def test_storage_overlap_snapshot_unallocatable_capacity(location, evm_version):
     # the declared capacity exceeds the memory allocation limit
