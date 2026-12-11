@@ -1,8 +1,15 @@
 import pytest
 
+from tests.venom_utils import stack_spilling_inf_source
 from vyper.compiler import compile_code
 from vyper.compiler.phases import CompilerData, generate_bytecode
-from vyper.compiler.settings import OptimizationLevel, Settings, VenomOptimizationFlags
+from vyper.compiler.settings import (
+    OptimizationLevel,
+    Settings,
+    VenomOptimizationFlags,
+    anchor_settings,
+)
+from vyper.evm.assembler.instructions import CONST
 from vyper.ir.compile_ir import Label
 from vyper.utils import method_id
 from vyper.venom import generate_assembly_experimental, run_passes_on
@@ -152,6 +159,34 @@ def foo({params}) -> uint256:
     calldata = method_id(signature) + b"".join(value.to_bytes(32, "big") for value in values)
     result = env.message_call(contract.address, data=calldata)
     assert int.from_bytes(result, "big") == sum(values)
+
+
+def test_initial_fmp_above_spill_region() -> None:
+    # once anything spills, dynamic memory must start above every spill slot,
+    # even when the static memory bound of its FMP root is lower
+    source = stack_spilling_inf_source()
+    settings = Settings(experimental_codegen=True, optimize=OptimizationLevel.O1)
+    lowered = compile_code(source, output_formats=["ir_runtime"], settings=settings)["ir_runtime"]
+    ctx = parse_venom(str(lowered))
+    (root,) = [
+        inst
+        for bb in ctx.get_basic_blocks()
+        for inst in bb.instructions
+        if inst.opcode == "initial_fmp"
+    ]
+    bound = root.operands[0].value
+
+    compiler = VenomCompiler(ctx)
+    # assemble for the evm version the IR was compiled for
+    with anchor_settings(settings):
+        asm = compiler.generate_evm_assembly()
+    peak_spill_end = compiler.spiller.peak_spill_end
+    assert peak_spill_end > bound
+    assert peak_spill_end >= max(ctx.mem_allocator.fn_eom.values(), default=0)
+
+    (const,) = [item for item in asm if isinstance(item, CONST)]
+    assert const.name == f"__initial_fmp_{bound}__"
+    assert const.value >= peak_spill_end
 
 
 def test_swap_spills_deep_stack() -> None:
@@ -307,7 +342,7 @@ def test_deep_dup_peak_spill_end_tracks_partial_prefix() -> None:
     assert len(spiller._spill_free_slots) == spill_count
 
 
-def test_partial_deep_dup_integration() -> None:
+def test_deep_dup_integration() -> None:
     ctx = IRContext()
     fn = ctx.create_function("deep_dup")
     bb = fn.get_basic_block()
@@ -330,16 +365,132 @@ def test_partial_deep_dup_integration() -> None:
     assert opcodes.count("MSTORE") == 1
     assert opcodes.count("MLOAD") == 1
     assert opcodes.count("DUP16") == 1
+    # the top value is spilled so DUP16 reaches target, and stays in memory
+    # until the next add uses it
     store_idx = opcodes.index("MSTORE")
-    assert opcodes[store_idx - 1 : store_idx + 5] == [
+    assert opcodes[store_idx - 1 : store_idx + 7] == [
         "PUSH3",
         "MSTORE",
         "DUP16",
+        "PUSH1",
+        "ADD",
         "PUSH3",
         "MLOAD",
-        "SWAP1",
+        "ADD",
     ]
     assert compiler.spiller.peak_spill_end == 0x10020
+
+
+def test_deep_dup_keeps_join_values_in_place() -> None:
+    # `then` copies `target` from below 16 values: 13 that are live into
+    # `join`, `dies` (last used in `then`), `lives` (live into `join`) and
+    # the other operand of the add. the values live into `join` keep their
+    # place: `dies` is spilled and stays in memory until its store.
+    loads = "\n".join(f"        %v{i} = calldataload {i}" for i in range(1, 14))
+    sums = "\n".join(f"        %s{i} = add %s{i - 1}, %v{i}" for i in range(2, 14))
+    ctx = parse_venom(f"""
+    function deep_dup {{
+    main:
+        %target = calldataload 0
+{loads}
+        %cond = calldataload 100
+        jnz %cond, @then, @else
+    then:
+        %dies = calldataload 101
+        %addend = calldataload 102
+        %lives = calldataload 103
+        %copy = add %addend, %target
+        sstore 0, %copy
+        sstore 1, %dies
+        jmp @join
+    else:
+        %other = calldataload 104
+        jmp @join
+    join:
+        %new = phi @then, %lives, @else, %other
+        %s1 = add %new, %v1
+{sums}
+        %total = add %s13, %target
+        sstore 2, %total
+        stop
+    }}
+    """)
+    fn = next(iter(ctx.functions.values()))
+    ctx.mem_allocator.fn_eom[fn] = 0x10000
+    compiler = VenomCompiler(ctx)
+    asm = compiler.generate_evm_assembly(no_optimize=True)
+    opcodes = _ops_only_strings(asm)
+
+    assert opcodes.count("MSTORE") == 1
+    assert opcodes.count("MLOAD") == 1
+    store_idx = opcodes.index("MSTORE")
+    assert opcodes[store_idx - 2 : store_idx + 2] == ["SWAP2", "PUSH3", "MSTORE", "DUP16"]
+    load_idx = opcodes.index("MLOAD")
+    assert opcodes[load_idx - 1 : load_idx + 3] == ["PUSH3", "MLOAD", "PUSH1", "SSTORE"]
+    assert compiler.spiller.peak_spill_end == 0x10020
+
+
+@pytest.mark.parametrize(
+    "num_args,expected",
+    [
+        # 17 stack operands, the most a call can swap into place: the
+        # argument on top is spilled and stays in memory until the call
+        pytest.param(
+            17,
+            ["PUSH3", "MSTORE", "DUP16", "PUSH1", "CALLDATALOAD"]
+            + ["PUSH3", "MLOAD", "SWAP2", "SWAP1", "JUMP"],
+            id="17_operands",
+        ),
+        # 18 stack operands: nothing is left in memory. the two arguments on
+        # top are spilled and reloaded around the copy, and the call finds
+        # every argument in place
+        pytest.param(
+            18,
+            ["PUSH3", "MSTORE", "PUSH3", "MSTORE", "DUP16", "PUSH3", "MLOAD", "PUSH3", "MLOAD"]
+            + ["SWAP2", "PUSH1", "CALLDATALOAD", "JUMP"],
+            id="18_operands",
+        ),
+    ],
+)
+def test_deep_dup_before_invoke(num_args: int, expected: list[str]) -> None:
+    # the second to last argument of the call is a copy of `target`, taken
+    # from below `other` and the arguments computed so far
+    args = "\n".join(f"        %a{i} = calldataload {i}" for i in range(1, num_args - 1))
+    invoke_args = ", ".join(f"%a{i}" for i in range(num_args, 0, -1))
+    params = "\n".join(f"        %p{i} = param" for i in range(1, num_args + 1))
+    ctx = parse_venom(f"""
+    function main {{
+    main:
+        %target = calldataload 0
+        %other = calldataload 100
+{args}
+        %a{num_args - 1} = %target
+        %a{num_args} = calldataload {num_args}
+        invoke @callee, {invoke_args}
+        sstore 0, %other
+        sstore 1, %target
+        stop
+    }}
+
+    function callee {{
+    callee:
+{params}
+        %retpc = param
+        ret %retpc
+    }}
+    """)
+    for fn in ctx.functions.values():
+        ctx.mem_allocator.fn_eom[fn] = 0x10000
+    compiler = VenomCompiler(ctx)
+    asm = compiler.generate_evm_assembly(no_optimize=True)
+    opcodes = _ops_only_strings(asm)
+
+    num_spills = expected.count("MSTORE")
+    assert opcodes.count("MSTORE") == num_spills
+    assert opcodes.count("MLOAD") == num_spills
+    store_idx = opcodes.index("MSTORE")
+    assert opcodes[store_idx - 1 : store_idx - 1 + len(expected)] == expected
+    assert compiler.spiller.peak_spill_end == 0x10000 + 32 * num_spills
 
 
 def test_stack_reorder_spills_before_swap() -> None:
@@ -650,3 +801,48 @@ def {name}() -> uint256:
     two = peak_spill_end(state + spilling_fn("f") + spilling_fn("g"))
     assert one > 0
     assert two == one
+
+
+def _wide_struct_source(n: int) -> str:
+    fields = [f"    x{i}: uint256" for i in range(n)]
+    fields.append("    d: DynArray[uint256, 3]")
+    fields.extend(f"    y{i}: uint256" for i in range(n))
+    struct_body = "\n".join(fields)
+    return f"""
+struct S:
+{struct_body}
+
+s: S
+
+@external
+def set(a: S):
+    self.s = a
+
+@external
+@view
+def get() -> S:
+    return self.s
+    """
+
+
+@pytest.mark.parametrize(
+    "opt_level", [OptimizationLevel.GAS, OptimizationLevel.O3, OptimizationLevel.CODESIZE]
+)
+def test_wide_struct_store_code_size(get_contract, opt_level):
+    # the words read from calldata wait on the stack until they are stored,
+    # so the calldata pointer that addresses the later fields is copied from
+    # below DUP16 reach once per field. doubling the field count must not
+    # more than double the code.
+    settings = Settings(experimental_codegen=True, optimize=opt_level)
+
+    def runtime_size(n):
+        source = _wide_struct_source(n)
+        out = compile_code(source, output_formats=["bytecode_runtime"], settings=settings)
+        return len(out["bytecode_runtime"])
+
+    assert runtime_size(32) < 2 * runtime_size(16)
+
+    c = get_contract(_wide_struct_source(32), compiler_settings=settings)
+    value = (*range(1, 33), [100, 101, 102], *range(33, 65))
+    c.set(value)
+    assert c.get() == value

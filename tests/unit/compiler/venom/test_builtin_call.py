@@ -1,11 +1,11 @@
 import pytest
 
-from vyper.builtins._signatures import ContextDefault
 from vyper.builtins.functions import get_builtin_functions
-from vyper.codegen.ir_node import IRnode
+from vyper.codegen_legacy.ir_node import IRnode
 from vyper.codegen_venom.builtins import BUILTIN_HANDLERS, _merge_handlers
 from vyper.exceptions import CompilerPanic
 from vyper.semantics.types import TYPE_T, VyperType
+from vyper.semantics.types.base import ContextDefault
 
 
 def test_handler_registry_covers_runtime_builtins():

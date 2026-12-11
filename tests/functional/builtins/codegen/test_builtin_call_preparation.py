@@ -37,6 +37,18 @@ def _runtime_opcodes(source):
     return output["opcodes_runtime"].split()
 
 
+@CANCUN
+def test_abi_encode_keeps_owned_buffer():
+    source = """
+@external
+def foo(x: Bytes[INF]) -> bytes32:
+    y: Bytes[INF] = abi_encode(x)
+    return keccak256(y)
+"""
+    # Encoding copies the input once. Binding the fresh output to y can reuse it.
+    assert _runtime_opcodes(source).count("MCOPY") == 1
+
+
 def _runtime_ir_lines(source, evm_version=None):
     settings = Settings(experimental_codegen=True, evm_version=evm_version)
     output = compile_code(source, output_formats=["ir_runtime"], settings=settings)

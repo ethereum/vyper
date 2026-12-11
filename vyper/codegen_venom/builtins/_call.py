@@ -5,13 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from vyper import ast as vy_ast
-from vyper.builtins._signatures import ContextDefault
 from vyper.codegen_venom.buffer import Buffer
 from vyper.codegen_venom.eval_order import expression_can_mutate_memory_or_storage
 from vyper.codegen_venom.value import VyperValue
 from vyper.exceptions import CompilerPanic, UnfoldableNode
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types import INF_T, TYPE_T, AddressT, VyperType
+from vyper.semantics.types.base import ContextDefault
 from vyper.semantics.types.infinity import is_unbounded_bytestring_type
 from vyper.venom.basicblock import IRLiteral, IROperand, IRVariable
 

@@ -1,10 +1,10 @@
 import decimal
 import math
 
-import vyper.codegen.arithmetic as arithmetic
+import vyper.codegen_legacy.arithmetic as arithmetic
 from vyper import ast as vy_ast
-from vyper.codegen import external_call, self_call
-from vyper.codegen.core import (
+from vyper.codegen_legacy import external_call, self_call
+from vyper.codegen_legacy.core import (
     append_dyn_array,
     check_assign,
     clamp,
@@ -12,6 +12,7 @@ from vyper.codegen.core import (
     data_location_to_address_space,
     dummy_node_for_type,
     ensure_in_memory,
+    extend_dyn_array,
     get_dyn_array_count,
     get_element_ptr,
     is_array_like,
@@ -22,15 +23,15 @@ from vyper.codegen.core import (
     make_setter,
     pop_dyn_array,
     potential_overlap,
-    punnable,
     read_write_overlap,
     sar,
     shl,
     shr,
     unwrap_location,
 )
-from vyper.codegen.ir_node import IRnode
-from vyper.codegen.keccak256_helper import keccak256_helper
+from vyper.codegen_legacy.ir_node import IRnode
+from vyper.codegen_legacy.keccak256_helper import keccak256_helper
+from vyper.codegen_shared.layout import punnable
 from vyper.evm.address_space import MEMORY
 from vyper.evm.opcodes import version_check
 from vyper.exceptions import (
@@ -735,6 +736,18 @@ class Expr:
                     arg = tmp
 
                 ret.append(append_dyn_array(darray, arg))
+                return IRnode.from_list(ret)
+            elif func.attr == "extend":
+                assert len(self.expr.args) == 1
+                src = args[0]
+
+                ret = ["seq"]
+                if potential_overlap(darray, src):
+                    tmp = self.context.new_internal_variable(src.typ)
+                    ret.append(make_setter(tmp, src))
+                    src = tmp
+
+                ret.append(extend_dyn_array(darray, src, self.context))
                 return IRnode.from_list(ret)
 
             raise CompilerPanic("unreachable!")  # pragma: nocover

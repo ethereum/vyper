@@ -1,7 +1,7 @@
 """
 ABI decoding for Venom IR.
 
-Port of ABI decoding logic from vyper/codegen/core.py for direct AST-to-Venom codegen.
+Port of ABI decoding logic from vyper/codegen_legacy/core.py for direct AST-to-Venom codegen.
 
 ABI decoding reads data in ABI format and writes to Vyper memory layout.
 Unlike the legacy code where decoding was embedded in make_setter, this module
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vyper.codegen.core import is_tuple_like
+from vyper.codegen_shared.abi_utils import is_tuple_like
 from vyper.codegen_venom.buffer import Buffer, Ptr
 from vyper.codegen_venom.value import VyperValue
 from vyper.exceptions import CompilerPanic
@@ -52,7 +52,7 @@ def needs_clamp(typ: VyperType) -> bool:
     """
     Check if ABI-decoded value needs validation.
 
-    Port of needs_clamp() from vyper/codegen/core.py.
+    Port of needs_clamp() from vyper/codegen_legacy/core.py.
     Returns True if the type requires clamping/validation after ABI decode.
     """
     if isinstance(typ, (_BytestringT, DArrayT)):
@@ -73,7 +73,7 @@ def int_clamp(ctx: VenomCodegenContext, val: IROperand, bits: int, signed: bool)
     """
     Validate integer is in range.
 
-    Port of int_clamp() from vyper/codegen/core.py.
+    Port of int_clamp() from vyper/codegen_legacy/core.py.
 
     For signed integers, we check that signextend(val) == val.
     For unsigned integers, we check that the high bits are zero.
@@ -101,7 +101,7 @@ def bytes_clamp(ctx: VenomCodegenContext, val: IROperand, m: int) -> IROperand:
     """
     Validate bytesM has zero padding in low bits.
 
-    Port of bytes_clamp() from vyper/codegen/core.py.
+    Port of bytes_clamp() from vyper/codegen_legacy/core.py.
 
     BytesM is left-aligned, so the low (32-m)*8 bits must be zero.
     We check: assert iszero(val << (m * 8))
@@ -120,7 +120,7 @@ def clamp_basetype(ctx: VenomCodegenContext, val: IROperand, typ: VyperType) -> 
     """
     Validate primitive value, return clamped value.
 
-    Port of clamp_basetype() from vyper/codegen/core.py.
+    Port of clamp_basetype() from vyper/codegen_legacy/core.py.
     Dispatches to the appropriate clamping function based on type.
     """
     if not typ._is_prim_word:  # pragma: nocover
@@ -155,7 +155,7 @@ def clamp_bytestring(
     """
     Validate bytestring length and bounds.
 
-    Port of clamp_bytestring() from vyper/codegen/core.py.
+    Port of clamp_bytestring() from vyper/codegen_legacy/core.py.
 
     Checks:
     1. length <= maxlen
@@ -166,9 +166,10 @@ def clamp_bytestring(
 
     if not is_unbounded_bytestring_type(typ):
         # Bounded types keep the legacy emission: length is capped by a small
-        # compile-time literal before the payload comparison, so a wrapping
-        # item_end requires an absurd src pointer, which reverts downstream on
-        # memory expansion. Wrap guards here would tax every bounded decode.
+        # compile-time literal before the payload comparison. In a memory
+        # source, src is the buffer root or a pointer that _getelemptr_abi /
+        # _decode_dyn_array bounded to [parent, hi], so the length load lands
+        # at most 32 bytes past hi and item_end cannot wrap.
         length = b.load(src.operand, src.location)  # Length word at start
         b.assert_(b.iszero(b.gt(length, IRLiteral(typ.maxlen))))
         if hi is not None:
@@ -198,7 +199,7 @@ def clamp_dyn_array(
     """
     Validate DynArray count and bounds.
 
-    Port of clamp_dyn_array() from vyper/codegen/core.py.
+    Port of clamp_dyn_array() from vyper/codegen_legacy/core.py.
 
     Checks:
     1. count <= max_count
@@ -210,8 +211,10 @@ def clamp_dyn_array(
     if not is_unbounded_dynarray_type(typ):
         # Bounded types keep the legacy emission: count is capped by a small
         # compile-time literal before the payload comparison, so the payload
-        # size cannot overflow and a wrapping item_end requires an absurd src
-        # pointer, which reverts downstream on memory expansion.
+        # size cannot overflow. In a memory source, src is the buffer root or
+        # a pointer that _getelemptr_abi / _decode_dyn_array bounded to
+        # [parent, hi], so the count load lands at most 32 bytes past hi and
+        # item_end cannot wrap.
         count = b.load(src.operand, src.location)  # Count word at start
         b.assert_(b.iszero(b.gt(count, IRLiteral(typ.count))))
         if hi is not None:
@@ -250,7 +253,7 @@ def _getelemptr_abi(
     """
     Navigate to ABI-encoded element.
 
-    Port of _getelemptr_abi_helper() from vyper/codegen/core.py.
+    Port of _getelemptr_abi_helper() from vyper/codegen_legacy/core.py.
 
     For static types: returns parent + static_offset
     For dynamic types: reads offset at static location, adds to parent base
@@ -270,17 +273,19 @@ def _getelemptr_abi(
         offset_val = b.load(static_loc, loc)
         actual_ptr = b.add(parent.operand, offset_val)
         if hi is not None:
-            # `hi` bounds memory inputs and INF-bearing calldata. Check the
-            # offset addition before comparing against that bound. Bounded
+            # `hi` bounds memory inputs and INF-bearing calldata. Bounded
             # calldata and constructor CODE keep legacy leniency when no bound
             # is supplied; out-of-range loads/copies there are zero-filled.
-            # assert actual_ptr >= parent
-            b.assert_(b.iszero(b.lt(actual_ptr, parent.operand)))
+            # assert parent <= actual_ptr <= hi: no wrap in the offset
+            # addition, and an out-of-range offset reverts here instead of
+            # expanding memory on the member's first load
+            below = b.lt(actual_ptr, parent.operand)
             if type_contains_unbounded_sequence(member_typ):
-                # Defense in depth for the wrap-safe INF decode path (the
-                # duplicate is CSE'd). Bounded members rely on their clamps'
-                # payload checks alone, matching the legacy emission.
+                b.assert_(b.iszero(below))
+                # the wrap-safe head word check implies actual_ptr <= hi
                 ctx.assert_abi_head_word_in_bounds(actual_ptr, hi)
+            else:
+                b.assert_(b.iszero(b.or_(below, b.gt(actual_ptr, hi))))
         return _make_ptr_value(actual_ptr, loc, member_typ)
     else:
         # Static: data is inline
@@ -485,14 +490,16 @@ def _decode_dyn_array(
         offset_val = b.load(static_loc, loc)
         elem_src_ptr = b.add(src_data, offset_val)
         if hi is not None:
-            # Only hi-bounded (MEMORY) decodes need the no-wrap guard (see
-            # _getelemptr_abi); calldata/code may alias earlier immutable data.
-            b.assert_(b.iszero(b.lt(elem_src_ptr, src_data)))
+            # hi bounds memory inputs and INF-bearing calldata (see
+            # _getelemptr_abi): assert src_data <= elem_src_ptr <= hi.
+            # Decodes without a bound (bounded calldata, constructor CODE)
+            # may alias earlier immutable data.
+            below = b.lt(elem_src_ptr, src_data)
             if type_contains_unbounded_sequence(elem_typ):
-                # INF elements only, by design (see _getelemptr_abi). Bounded
-                # elements match the bounded decoder: in a memory source a far
-                # head offset runs out of gas on the element's length load.
+                b.assert_(b.iszero(below))
                 ctx.assert_abi_head_word_in_bounds(elem_src_ptr, hi)
+            else:
+                b.assert_(b.iszero(b.or_(below, b.gt(elem_src_ptr, hi))))
     else:
         elem_src_ptr = b.add(src_data, b.mul(i, IRLiteral(elem_static_size)))
 
@@ -544,8 +551,9 @@ def _decode_complex(
         item_in_bounds = b.iszero(b.gt(item_end, hi))
         if type_contains_unbounded_sequence(typ):
             # Keep the INF static footprint check wrap-safe; for bounded
-            # types static_size is a small literal and a wrapping item_end
-            # requires an absurd src pointer (legacy OOG model).
+            # types static_size is a small literal and, in a memory source,
+            # src is the buffer root or a pointer already bounded by hi, so
+            # item_end cannot wrap.
             no_item_end_wrap = b.iszero(b.lt(item_end, src.operand))
             item_in_bounds = b.and_(no_item_end_wrap, item_in_bounds)
         b.assert_(item_in_bounds)
