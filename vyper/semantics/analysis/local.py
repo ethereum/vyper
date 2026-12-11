@@ -212,6 +212,28 @@ def is_terminated(block: list[vy_ast.VyperNode]) -> bool:
 
 
 # helpers
+def _get_shift_amount_type(node: vy_ast.ExprNode) -> VyperType:
+    """
+    Validate the amount `n` of `x << n` or `x <<= n` (and `>>`, `>>=`), and
+    return its type. The amount is any unsigned integer, whatever the type
+    of `x`.
+    """
+    validate_expected_type(node, IntegerT.unsigneds())
+    possible_types = get_possible_types_from_node(node)
+
+    # an amount that takes its type from literals, e.g.
+    # `(127 if flag else 0) + 1` or `1 << y`, can have several integer
+    # types. take the widest unsigned one: the narrowest would make
+    # `127 + 1` overflow `int8`, and a signed one would make operations
+    # inside the amount, such as `>>`, signed.
+    unsigned_types = [t for t in possible_types if isinstance(t, IntegerT) and not t.is_signed]
+    if unsigned_types:
+        return max(unsigned_types, key=lambda t: t.bits)
+
+    # e.g. `[][i]`, of type `Never`, which is a subtype of every type
+    return possible_types.pop()
+
+
 def _validate_address_code(node: vy_ast.Attribute, value_type: VyperType) -> None:
     # Error on `len(<address>.code)`
     if isinstance(value_type, AddressT) and node.attr == "code":
@@ -632,10 +654,7 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
         if isinstance(node, vy_ast.AugAssign) and isinstance(
             node.op, (vy_ast.LShift, vy_ast.RShift)
         ):
-            # as in `x << n`, the amount is any unsigned integer, whatever
-            # the type of the value being shifted
-            validate_expected_type(node.value, IntegerT.unsigneds())
-            value_typ = get_possible_types_from_node(node.value).pop()
+            value_typ = _get_shift_amount_type(node.value)
 
         self.expr_visitor.visit(node.value, value_typ)
         self.expr_visitor.visit(node.target, target.typ)
@@ -1123,7 +1142,7 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
 
         rtyp = typ
         if isinstance(node.op, (vy_ast.LShift, vy_ast.RShift)):
-            rtyp = get_possible_types_from_node(node.right).pop()
+            rtyp = _get_shift_amount_type(node.right)
 
         self.visit(node.right, rtyp)
 
