@@ -57,7 +57,7 @@ def _parse_args(argv: list[str]):
         if args.input_file is None:
             print("Error: No input file provided, either use --stdin or provide a path")
             sys.exit(1)
-        with open(args.input_file, "r") as f:
+        with open(args.input_file, "r", encoding="utf-8") as f:
             venom_source = f.read()
 
     ctx = parse_venom(venom_source)

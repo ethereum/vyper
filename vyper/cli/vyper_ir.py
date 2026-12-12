@@ -3,7 +3,7 @@ import argparse
 import sys
 
 import vyper
-from vyper.codegen.ir_node import IRnode
+from vyper.codegen_legacy.ir_node import IRnode
 from vyper.ir import compile_ir, optimizer
 from vyper.ir.s_expressions import parse_s_exp
 
@@ -36,7 +36,7 @@ def _parse_args(argv):
 
 
 def compile_to_ir(input_file, output_formats, show_gas_estimates=False):
-    with open(input_file) as fh:
+    with open(input_file, encoding="utf-8") as fh:
         s_expressions = parse_s_exp(fh.read())
 
     if show_gas_estimates:

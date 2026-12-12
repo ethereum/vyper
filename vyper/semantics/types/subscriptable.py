@@ -8,7 +8,9 @@ from vyper.exceptions import (
     InvalidType,
     MemoryAllocationException,
     StructureException,
+    UnknownAttribute,
 )
+from vyper.semantics.analysis.levenshtein_utils import get_levenshtein_error_suggestions
 from vyper.semantics.data_locations import DataLocation
 from vyper.semantics.types.base import BottomT, VyperType
 from vyper.semantics.types.infinity import (
@@ -229,6 +231,11 @@ class SArrayT(_SequenceT):
             return SArrayT(resolved_value, self.length)
         return self
 
+    def _merge_wildcards(self, other, keep_wildcards):
+        assert isinstance(other, SArrayT)
+        value_type = self.value_type.merge_wildcards(other.value_type, keep_wildcards)
+        return SArrayT(value_type, self.length)
+
     def compare_type(self, other):
         if isinstance(other, BottomT):
             return True
@@ -290,6 +297,37 @@ class DArrayT(_SequenceT):
 
         self.add_member("append", MemberFunctionT(self, "append", [self.value_type], None, True))
         self.add_member("pop", MemberFunctionT(self, "pop", [], self.value_type, True))
+        # `extend` requires a concrete destination length, so it is resolved
+        # lazily in `get_member()` below: bounded receivers get the member
+        # type, unbounded receivers a targeted error.
+
+    def get_member(self, key: str, node: vy_ast.VyperNode) -> VyperType:
+        if key == "extend":
+            if not is_bounded_length(self.length):
+                # `extend` needs a concrete destination capacity to check
+                # against; an unbounded receiver (e.g. a wildcard-length
+                # interface return) must be buffered to a concrete-length
+                # variable first.
+                assert isinstance(node, vy_ast.Attribute)  # mypy hint
+                raise UnknownAttribute(
+                    f"{self} has no member 'extend' because its length is unbounded; "
+                    f"assign '{node.value.node_source_code}' to a variable with a "
+                    "concrete length first",
+                    node,
+                )
+
+            from vyper.semantics.types.function import MemberFunctionT
+
+            # `extend` accepts a DynArray of any length for the same value type
+            any_length = DArrayT(self.value_type, INF)
+            return MemberFunctionT(self, "extend", [any_length], None, True)
+
+        if key not in self.members and is_bounded_length(self.length):
+            namespace = {**self.members, "extend": None}
+            hint = get_levenshtein_error_suggestions(key, namespace, 0.3)
+            raise UnknownAttribute(f"{repr(self)} has no member '{key}'.", node, hint=hint)
+
+        return super().get_member(key, node)
 
     def __repr__(self):
         return f"DynArray[{self.value_type}, {self.length}]"
@@ -376,6 +414,15 @@ class DArrayT(_SequenceT):
             return DArrayT(resolved_value, resolved_length)
         return self
 
+    def _merge_wildcards(self, other, keep_wildcards):
+        assert isinstance(other, DArrayT)
+        value_type = self.value_type.merge_wildcards(other.value_type, keep_wildcards)
+        if keep_wildcards and other.length is WILDCARD:
+            return DArrayT(value_type, WILDCARD)
+        if not keep_wildcards and self.length is WILDCARD:
+            return DArrayT(value_type, other.length)
+        return DArrayT(value_type, self.length)
+
     def _compare_length(self, other):
 
         # Wildcard matches any length (bidirectional)
@@ -438,7 +485,7 @@ class TupleT(VyperType):
 
     typeclass = "tuple"
 
-    _equality_attrs = ("members",)
+    _equality_attrs = ("member_types",)
     _id = "$Tuple"
 
     # note: docs say that tuples are not instantiable but they
@@ -454,7 +501,7 @@ class TupleT(VyperType):
         for mt in member_types:
             if not mt.is_valid_member_type:
                 raise StructureException(f"not a valid tuple member: {mt}")
-        self.member_types = member_types
+        self.member_types = tuple(member_types)
         self.key_type = UINT256_T  # API Compatibility
 
     def __repr__(self):
@@ -463,7 +510,6 @@ class TupleT(VyperType):
             return f"({t},)"
         return "(" + ", ".join(f"{t}" for t in self.member_types) + ")"
 
-    # TODO should we instead set _equality_attrs = ("member_types",)?
     def _addl_dict_fields(self):
         ret = {}
         ret["member_types"] = [t.to_dict() for t in self.member_types]
@@ -505,6 +551,11 @@ class TupleT(VyperType):
         if resolved != self.member_types:
             return TupleT(resolved)
         return self
+
+    def _merge_wildcards(self, other, keep_wildcards):
+        assert isinstance(other, TupleT)
+        member_types = zip(self.member_types, other.member_types, strict=True)
+        return TupleT(tuple(x.merge_wildcards(y, keep_wildcards) for x, y in member_types))
 
     @property
     def size_in_bytes(self):

@@ -513,7 +513,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 21,
                                 "value": 20,
-                                "folded_value": {"ast_type": "Int", "node_id": 21, "value": 20},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 21,
+                                    "value": 20,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                             "value": {"ast_type": "Name", "id": "Bytes", "node_id": 19},
                         },
@@ -535,7 +551,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 29,
                                 "value": 32,
-                                "folded_value": {"ast_type": "Int", "node_id": 29, "value": 32},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 29,
+                                    "value": 32,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                             "value": {"ast_type": "Name", "id": "String", "node_id": 27},
                         },
@@ -616,10 +648,22 @@ def foo():
                                         "ast_type": "Int",
                                         "node_id": 51,
                                         "value": 1,
+                                        "type": {
+                                            "bits": 256,
+                                            "is_signed": False,
+                                            "name": "uint256",
+                                            "typeclass": "integer",
+                                        },
                                         "folded_value": {
                                             "ast_type": "Int",
                                             "node_id": 51,
                                             "value": 1,
+                                            "type": {
+                                                "bits": 256,
+                                                "is_signed": False,
+                                                "name": "uint256",
+                                                "typeclass": "integer",
+                                            },
                                         },
                                     },
                                     "value": {"ast_type": "Name", "id": "Foo", "node_id": 49},
@@ -668,7 +712,23 @@ def foo():
                         "ast_type": "Int",
                         "node_id": 67,
                         "value": 1,
-                        "folded_value": {"ast_type": "Int", "node_id": 67, "value": 1},
+                        "type": {
+                            "bits": 256,
+                            "is_signed": False,
+                            "name": "uint256",
+                            "typeclass": "integer",
+                        },
+                        "folded_value": {
+                            "ast_type": "Int",
+                            "node_id": 67,
+                            "value": 1,
+                            "type": {
+                                "bits": 256,
+                                "is_signed": False,
+                                "name": "uint256",
+                                "typeclass": "integer",
+                            },
+                        },
                     },
                     "value": {"ast_type": "Name", "id": "Foo", "node_id": 65},
                 },
@@ -718,7 +778,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 78,
                                 "value": 5,
-                                "folded_value": {"ast_type": "Int", "node_id": 78, "value": 5},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 78,
+                                    "value": 5,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                         ],
                         "node_id": 75,
@@ -841,7 +917,23 @@ def foo():
                         "ast_type": "Int",
                         "node_id": 105,
                         "value": 2,
-                        "folded_value": {"ast_type": "Int", "node_id": 105, "value": 2},
+                        "type": {
+                            "bits": 256,
+                            "is_signed": False,
+                            "name": "uint256",
+                            "typeclass": "integer",
+                        },
+                        "folded_value": {
+                            "ast_type": "Int",
+                            "node_id": 105,
+                            "value": 2,
+                            "type": {
+                                "bits": 256,
+                                "is_signed": False,
+                                "name": "uint256",
+                                "typeclass": "integer",
+                            },
+                        },
                     },
                     "value": {"ast_type": "Name", "id": "uint256", "node_id": 103},
                 },
@@ -893,7 +985,23 @@ def foo():
                                 "ast_type": "Int",
                                 "node_id": 116,
                                 "value": 5,
-                                "folded_value": {"ast_type": "Int", "node_id": 116, "value": 5},
+                                "type": {
+                                    "bits": 256,
+                                    "is_signed": False,
+                                    "name": "uint256",
+                                    "typeclass": "integer",
+                                },
+                                "folded_value": {
+                                    "ast_type": "Int",
+                                    "node_id": 116,
+                                    "value": 5,
+                                    "type": {
+                                        "bits": 256,
+                                        "is_signed": False,
+                                        "name": "uint256",
+                                        "typeclass": "integer",
+                                    },
+                                },
                             },
                         ],
                         "node_id": 113,
@@ -2231,3 +2339,37 @@ def foo():
     for key in keys:
         assert lib1_ast[key] == lib1_import_ast[key]
         assert lib2_ast[key] == lib2_import_ast[key]
+
+
+def test_public_getter_type_decl_node(make_input_bundle):
+    # a public getter called through a module's interface: its function type's
+    # decl_node is the synthetic getter FunctionDef, which has no node_id
+    lib1 = """
+is_member: public(HashMap[address, bool])
+    """
+    main = """
+import lib1
+
+@external
+def foo(a: address, o: lib1.__interface__) -> bool:
+    return staticcall o.is_member(a)
+    """
+    input_bundle = make_input_bundle({"lib1.vy": lib1, "main.vy": main})
+    main_file = input_bundle.load_file("main.vy")
+    out = compiler.compile_from_file_input(
+        main_file, input_bundle=input_bundle, output_formats=["annotated_ast_dict"]
+    )
+    ast_dict = out["annotated_ast_dict"]
+
+    lib1_ast = ast_dict["imports"][0]
+    var_decl = lib1_ast["body"][0]
+    assert var_decl["ast_type"] == "VariableDecl"
+
+    call = ast_dict["ast"]["body"][1]["body"][0]["value"]["value"]
+    getter_type = call["func"]["type"]
+    assert getter_type["name"] == "is_member"
+    # the getter's type points at the `public()` declaration it was generated from
+    assert getter_type["type_decl_node"] == {
+        "node_id": var_decl["node_id"],
+        "source_id": lib1_ast["source_id"],
+    }

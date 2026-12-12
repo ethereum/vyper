@@ -851,3 +851,39 @@ def foo(xs: DynArray[uint256, 4], n: uint256) -> DynArray[uint256, 4]:
     assert c.last() == 3
     assert c.foo([], 5) == []
     assert c.last() == 0
+
+
+def test_nested_internal_call_struct_member_copy_regression(get_contract):
+    # GH 5450
+    code = """
+struct S:
+    a: uint256
+    d: DynArray[uint256, 1]
+
+n: uint256[1]
+
+@internal
+def k() -> uint256:
+    return 0
+
+@internal
+def g(v: S) -> S:
+    return v
+
+@internal
+def f(i: uint256, v: S) -> S:
+    self.n[i] += 1
+    return v
+
+@internal
+def h(d: DynArray[uint256, 1], u: uint256) -> uint256:
+    return len(d)
+
+@external
+def q() -> uint256:
+    r: uint256 = self.h(self.g(self.f(0, S(a=0, d=[0]))).d, self.k())
+    self.f(0, S(a=0, d=[0]))
+    return r
+    """
+    c = get_contract(code)
+    assert c.q() == 1

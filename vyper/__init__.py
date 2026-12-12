@@ -7,7 +7,7 @@ from vyper.compiler import compile_code, compile_from_file_input
 _commit_hash_file = _Path(__file__).parent.joinpath("vyper_git_commithash.txt")
 
 if _commit_hash_file.exists():
-    with _commit_hash_file.open() as fp:
+    with _commit_hash_file.open(encoding="utf-8") as fp:
         __commit__ = fp.read()
 else:
     __commit__ = "unknown"
