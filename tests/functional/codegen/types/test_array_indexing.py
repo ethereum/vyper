@@ -619,3 +619,21 @@ def foo() -> DynArray[uint256, 5]:
     """
     c = get_contract(code)
     assert c.foo() == []
+
+
+def test_subscript_tuple_with_empty_list_keeps_sibling_type(get_contract):
+    # only the `Never` of the selected element is filled in: selecting the
+    # first tuple must leave the six-byte value in the second one alone
+    code = """
+@external
+def first() -> (DynArray[uint256, 5], Bytes[6]):
+    return [([], b"hello"), ([], b"world!")][0]
+
+@external
+def nth(i: uint256) -> (DynArray[uint256, 5], Bytes[6]):
+    return [([], b"hello"), ([], b"world!")][i]
+    """
+    c = get_contract(code)
+    assert c.first() == ([], b"hello")
+    assert c.nth(0) == ([], b"hello")
+    assert c.nth(1) == ([], b"world!")

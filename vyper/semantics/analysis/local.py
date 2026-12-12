@@ -1377,7 +1377,7 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
         if isinstance(base_type, (SArrayT, DArrayT, TupleT)):
             value_type = base_type.get_subscripted_type(node.slice)
             if _contains_bottom(value_type):
-                value_type = self._interpolate(value_type, typ, pos=node)
+                value_type = _fill_bottom(value_type, typ)
                 base_type = _replace_value_type(base_type, node.slice, value_type)
 
         if isinstance(base_type, HashMapT):
@@ -1413,6 +1413,31 @@ def _contains_bottom(typ: VyperType) -> bool:
     if isinstance(typ, TupleT):
         return any(_contains_bottom(t) for t in typ.member_types)
     return False
+
+
+def _fill_bottom(typ: VyperType, expected: VyperType) -> VyperType:
+    """
+    Return `typ` with every `Never` in it replaced by the type at the same
+    position in `expected`. Everything else, in particular the lengths and the
+    types of members which are not `Never`, is kept.
+    """
+    if not _contains_bottom(typ):
+        return typ
+
+    if isinstance(typ, BottomT):
+        return expected.resolve_wildcard()
+
+    if isinstance(typ, (SArrayT, DArrayT)):
+        assert isinstance(expected, (SArrayT, DArrayT))  # help mypy
+        value_type = _fill_bottom(typ.value_type, expected.value_type)
+        if isinstance(typ, SArrayT):
+            return SArrayT(value_type, typ.length)
+        return DArrayT(value_type, typ.length)
+
+    assert isinstance(typ, TupleT)  # help mypy
+    assert isinstance(expected, TupleT)  # help mypy
+    member_types = zip(typ.member_types, expected.member_types, strict=True)
+    return TupleT(tuple(_fill_bottom(t, e) for t, e in member_types))
 
 
 def _replace_value_type(typ: VyperType, index: vy_ast.ExprNode, value_type: VyperType) -> VyperType:
