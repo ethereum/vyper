@@ -2295,3 +2295,65 @@ def test_copy_facts_skip_copies_rewritten_on_revisit():
     """
 
     _check_pre_post(pre, post)
+
+
+def test_copy_facts_nop_recorded_on_revisit():
+    """
+    Like test_copy_facts_skip_copies_elided_on_revisit, but `_global` reaches
+    `hdr` through `entry`, which is listed after `latch`. `hdr` gets its own
+    mcopy back from `latch` and elides it as redundant, so recording the copy
+    state at the end of the block stored the nop as a valid copy fact.
+    """
+    pre = """
+    _global:
+        %n = calldataload 0
+        %src = alloca 1, 64
+        calldatacopy %src, 32, %n
+        %b = alloca 2, 64
+        mcopy %b, %src, 64
+        jmp @entry
+    hdr:
+        mcopy %b, %src, 64
+        %c = calldataload 64
+        jnz %c, @body, @exit
+    body:
+        %d = calldataload 96
+        jnz %d, @latch, @exit
+    latch:
+        jmp @hdr
+    entry:
+        jmp @hdr
+    exit:
+        %i = calldataload 128
+        %p = add %b, %i
+        %x = mload %p
+        sink %x
+    """
+
+    post = """
+    _global:
+        %n = calldataload 0
+        %src = alloca 1, 64
+        calldatacopy %src, 32, %n
+        %b = alloca 2, 64
+        mcopy %b, %src, 64
+        jmp @entry
+    hdr:
+        nop
+        %c = calldataload 64
+        jnz %c, @body, @exit
+    body:
+        %d = calldataload 96
+        jnz %d, @latch, @exit
+    latch:
+        jmp @hdr
+    entry:
+        jmp @hdr
+    exit:
+        %i = calldataload 128
+        %p = add %b, %i
+        %x = mload %p
+        sink %x
+    """
+
+    _check_pre_post(pre, post)

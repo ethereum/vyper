@@ -1,4 +1,5 @@
 from collections import deque
+from dataclasses import dataclass
 
 import vyper.evm.address_space as addr_space
 from vyper.utils import OrderedSet
@@ -30,15 +31,26 @@ _COPIES_OPCODES = ("mcopy", *_NONMEM_COPY_OPCODES)
 _LOADS = {"mload": Effects.MEMORY, "sload": Effects.STORAGE, "tload": Effects.TRANSIENT}
 _STORES = {"mstore": Effects.MEMORY, "sstore": Effects.STORAGE, "tstore": Effects.TRANSIENT}
 
-# Type alias for copy tracking: maps memory location to the copy instruction
-CopyMap = dict[MemoryLocation, IRInstruction]
-# opcode and operands of each copy in a CopyMap, when the map was recorded
-CopySnapshot = dict[MemoryLocation, tuple[str, tuple[IROperand, ...]]]
+
+@dataclass(frozen=True)
+class CopyFact:
+    """
+    What a copy established when it was first seen: the location it wrote
+    holds `size` bytes read from `source`. The pass keeps rewriting copies
+    after they were recorded, so a fact describes the copy as it was then.
+    """
+
+    opcode: str
+    size: IROperand
+    source: IROperand
+    # the memory range which was read, for `mcopy` only. the other copies
+    # read from another address space, which memory writes cannot clobber.
+    source_loc: MemoryLocation | None
+
+
+# Type alias for copy tracking: maps memory location to what was copied there
+CopyMap = dict[MemoryLocation, CopyFact]
 TranslateMap = dict[Allocation, tuple[Allocation, IRInstruction]]
-
-
-def _copy_snapshot(inst: IRInstruction) -> tuple[str, tuple[IROperand, ...]]:
-    return (inst.opcode, tuple(inst.operands))
 
 
 class MemoryCopyElisionPass(IRPass):
@@ -57,7 +69,6 @@ class MemoryCopyElisionPass(IRPass):
     loads: dict[Effects, dict[IRVariable, tuple[MemoryLocation, IRInstruction]]]
     # For cross-BB analysis: maps BB -> copy state at end of BB
     bb_copies: dict[IRBasicBlock, CopyMap]
-    bb_copy_snapshots: dict[IRBasicBlock, CopySnapshot]
     copy_forwarding: CopyForwardingPolicy
 
     def run_pass(self):
@@ -72,11 +83,10 @@ class MemoryCopyElisionPass(IRPass):
         self.loads = {Effects.MEMORY: dict(), Effects.STORAGE: dict(), Effects.TRANSIENT: dict()}
 
         while True:
-            # the translation step below rewrites and nops copies, so copy
-            # state from an earlier round can point at instructions which no
-            # longer write their recorded location. start each round fresh.
+            # the translation step below rewrites and nops copies, so a fact
+            # recorded in an earlier round can describe a copy which no longer
+            # happens where it was recorded. start each round fresh.
             self.bb_copies = {}
-            self.bb_copy_snapshots = {}
 
             # Use worklist algorithm for cross-BB copy propagation
             worklist = deque(self.cfg.dfs_pre_walk)
@@ -122,39 +132,46 @@ class MemoryCopyElisionPass(IRPass):
         if first_pred not in self.bb_copies:
             return {}
 
-        result = self._pred_copies(first_pred)
+        result = self.bb_copies[first_pred].copy()
 
         # Intersect with other predecessors
         for pred in preds[1:]:
             if pred not in self.bb_copies:
                 # If any predecessor hasn't been processed, be conservative
                 return {}
-            other = self._pred_copies(pred)
-            # Keep only entries that exist in both with equivalent instructions
+            other = self.bb_copies[pred]
+            # Keep only entries that exist in both with equivalent copies
             common_keys = result.keys() & other.keys()
             new_result = {}
             for key in common_keys:
-                # Keep if instructions are equivalent (same opcode and source location)
+                # Keep if the copies are equivalent (same opcode and source)
                 if self._copies_equivalent(result[key], other[key]):
                     new_result[key] = result[key]
             result = new_result
 
         return result
 
-    def _pred_copies(self, pred: IRBasicBlock) -> CopyMap:
-        # revisiting an ancestor of `pred` can nop a copy recorded for
-        # `pred`, or rewrite its source, after `pred` was processed. its
-        # facts were checked against the old instruction, so drop them.
-        snapshots = self.bb_copy_snapshots[pred]
-        return {
-            loc: inst
-            for loc, inst in self.bb_copies[pred].items()
-            if _copy_snapshot(inst) == snapshots[loc]
-        }
+    def _copy_fact(self, inst: IRInstruction) -> CopyFact:
+        """Record what `inst` copies, as it reads now."""
+        assert inst.opcode in _COPIES_OPCODES, inst
+        size = inst.operands[0]
+        source = self.copy_forwarding.copy_source(inst)
+        source_loc = None
+        if inst.opcode == "mcopy":
+            source_loc = self.base_ptr.get_read_location(inst, addr_space.MEMORY)
+        return CopyFact(inst.opcode, size, source, source_loc)
 
-    def _copies_equivalent(self, inst1: IRInstruction, inst2: IRInstruction) -> bool:
-        """Check if two copy instructions are semantically equivalent."""
-        return self.copy_forwarding.copies_equivalent(inst1, inst2)
+    def _copies_equivalent(self, copy1: CopyFact, copy2: CopyFact) -> bool:
+        """Check if two copies to the same location are semantically equivalent."""
+        if copy1 == copy2:
+            return True
+
+        if copy1.opcode != copy2.opcode:
+            return False
+
+        return self.dfg.are_equivalent(copy1.source, copy2.source) and self.dfg.are_equivalent(
+            copy1.size, copy2.size
+        )
 
     def _process_translation(self, bb: IRBasicBlock):
         change = False
@@ -195,7 +212,7 @@ class MemoryCopyElisionPass(IRPass):
                 write_loc = self.base_ptr.get_write_location(inst, addr_space.MEMORY)
                 self._invalidate(write_loc, Effects.MEMORY)
                 if write_loc.is_fixed:
-                    self.copies[write_loc] = inst
+                    self.copies[write_loc] = self._copy_fact(inst)
 
             elif inst.opcode == "mcopy":
                 if self._try_elide_redundant_copy(inst):
@@ -211,7 +228,7 @@ class MemoryCopyElisionPass(IRPass):
                 # cannot be recorded as a reusable copy fact. (unknown
                 # offsets conservatively count as overlapping.)
                 if write_loc.is_fixed and not MemoryLocation.may_overlap(read_loc, write_loc):
-                    self.copies[write_loc] = inst
+                    self.copies[write_loc] = self._copy_fact(inst)
 
             else:
                 if Effects.RETURNDATA in inst.get_write_effects():
@@ -228,25 +245,15 @@ class MemoryCopyElisionPass(IRPass):
         # Check if state changed
         change = False
         old_copies = self.bb_copies.get(bb, None)
-        snapshot = {loc: _copy_snapshot(inst) for loc, inst in self.copies.items()}
-        # copies are compared by identity, so also compare snapshots: a
-        # copy rewritten in place must reach the successors again
-        if (
-            old_copies is None
-            or old_copies != self.copies
-            or self.bb_copy_snapshots[bb] != snapshot
-        ):
+        if old_copies is None or old_copies != self.copies:
             self.bb_copies[bb] = self.copies.copy()
-            self.bb_copy_snapshots[bb] = snapshot
             change = True
 
         return change
 
     def _invalidate_returndata_copies(self):
         to_remove = [
-            mem_loc
-            for mem_loc, copy_inst in self.copies.items()
-            if Effects.RETURNDATA in copy_inst.get_read_effects()
+            mem_loc for mem_loc, copy in self.copies.items() if copy.opcode == "returndatacopy"
         ]
         for mem_loc in to_remove:
             del self.copies[mem_loc]
@@ -258,19 +265,18 @@ class MemoryCopyElisionPass(IRPass):
             self.loads[eff].clear()
         if Effects.MEMORY in eff:
             to_remove = []
-            for mem_loc, copy_inst in self.copies.items():
+            for mem_loc, copy in self.copies.items():
                 # Invalidate if the DESTINATION is clobbered
                 if self.mem_alias.may_alias(mem_loc, write_loc):
                     to_remove.append(mem_loc)
                     continue
                 # Also invalidate if the SOURCE of the copy is clobbered.
-                # For mcopy, source is operand[1]. For calldatacopy etc.,
-                # source is in a different address space (not memory), so
-                # we only need to check for mcopy.
-                if copy_inst.opcode == "mcopy":
-                    src_loc = self.base_ptr.get_read_location(copy_inst, addr_space.MEMORY)
-                    if self.mem_alias.may_alias(src_loc, write_loc):
-                        to_remove.append(mem_loc)
+                # Only mcopy reads memory; calldatacopy etc. read from a
+                # different address space and have no source range here.
+                if copy.source_loc is not None and self.mem_alias.may_alias(
+                    copy.source_loc, write_loc
+                ):
+                    to_remove.append(mem_loc)
 
             for mem_loc in to_remove:
                 del self.copies[mem_loc]
@@ -291,13 +297,11 @@ class MemoryCopyElisionPass(IRPass):
 
         previous = self.copies[read_loc]
 
-        assert previous.opcode in _COPIES_OPCODES, previous
-
         # Size matching is guaranteed by the MemoryLocation lookup above.
         # MemoryLocation includes size as part of its identity, and only
         # fixed-size copies (where size is a literal) are tracked in self.copies.
         # Variable-size copies have is_fixed=False and aren't tracked.
-        src = self.copy_forwarding.copy_source(previous)
+        src = previous.source
         size, _, dst = inst.operands
         # go through the updater so that `memory_read_max_size` is dropped when
         # the rewrite turns this into a non-memory read (e.g. calldatacopy);
@@ -320,7 +324,7 @@ class MemoryCopyElisionPass(IRPass):
 
         write_loc = self.base_ptr.get_write_location(inst, addr_space.MEMORY)
         previous = self.copies.get(write_loc)
-        if previous is not None and self._copies_equivalent(previous, inst):
+        if previous is not None and self._copies_equivalent(previous, self._copy_fact(inst)):
             self.updater.nop(inst)
             return True
 
