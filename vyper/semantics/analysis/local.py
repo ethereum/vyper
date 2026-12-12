@@ -212,6 +212,25 @@ def is_terminated(block: list[vy_ast.VyperNode]) -> bool:
 
 
 # helpers
+def _get_shift_amount_type(node: vy_ast.ExprNode) -> VyperType:
+    """
+    Validate the amount `n` of `x << n` or `x <<= n` (and `>>`, `>>=`), and
+    return its type. The amount is any unsigned integer, whatever the type
+    of `x`.
+    """
+    validate_expected_type(node, IntegerT.unsigneds())
+    possible_types = get_possible_types_from_node(node)
+
+    # take the widest unsigned type
+    unsigned_types = [t for t in possible_types if isinstance(t, IntegerT) and not t.is_signed]
+    if unsigned_types:
+        return max(unsigned_types, key=lambda t: t.bits)
+
+    # only remaining possibility which satisfies validate_expected_type(node, IntegerT.unsigneds())
+    assert possible_types == [BottomT()]
+    return BottomT()
+
+
 def _validate_address_code(node: vy_ast.Attribute, value_type: VyperType) -> None:
     # Error on `len(<address>.code)`
     if isinstance(value_type, AddressT) and node.attr == "code":
@@ -628,7 +647,13 @@ class FunctionAnalyzer(VyperNodeVisitorBase[None]):
         # check mutability of the function
         self._handle_modification(node.target)
 
-        self.expr_visitor.visit(node.value, target.typ)
+        value_typ = target.typ
+        if isinstance(node, vy_ast.AugAssign) and isinstance(
+            node.op, (vy_ast.LShift, vy_ast.RShift)
+        ):
+            value_typ = _get_shift_amount_type(node.value)
+
+        self.expr_visitor.visit(node.value, value_typ)
         self.expr_visitor.visit(node.target, target.typ)
 
     def _handle_modification(self, target: vy_ast.ExprNode):
@@ -1114,7 +1139,7 @@ class ExprVisitor(VyperNodeVisitorBase[None]):
 
         rtyp = typ
         if isinstance(node.op, (vy_ast.LShift, vy_ast.RShift)):
-            rtyp = get_possible_types_from_node(node.right).pop()
+            rtyp = _get_shift_amount_type(node.right)
 
         self.visit(node.right, rtyp)
 
