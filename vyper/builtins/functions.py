@@ -853,8 +853,9 @@ class Extract32(BuiltinFunctionT):
     def fetch_call_return(self, node):
         input_type, _ = self.infer_arg_types(node)
 
-        # validate that the 32 bytes read are in bounds, like `slice` does
-        if is_bounded_length(input_type.length):
+        # validate that the 32 bytes read are in bounds, like `slice` does.
+        # a source like `[][i]` infers `BottomT`, which has no length.
+        if isinstance(input_type, BytesT) and is_bounded_length(input_type.length):
             if input_type.length < 32:
                 raise ArgumentException(f"extract32 out of bounds for {input_type}", node.args[0])
 

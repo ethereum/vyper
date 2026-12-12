@@ -162,3 +162,14 @@ def foo() -> bytes32:
         compiler.compile_code(code)
     assert e.value.message == "extract32 out of bounds for Bytes[3]"
     assert e.value.annotations[0].node_source_code == 'b"abc"'
+
+
+def test_extract32_source_without_length():
+    # `[][i]` infers `BottomT` for the source, so the bounds check has no
+    # length to look at. annotating the AST must not panic.
+    code = """
+@external
+def foo(i: uint256) -> bytes32:
+    return extract32([][i], 0)
+    """
+    compiler.compile_code(code, output_formats=["annotated_ast_dict"])
