@@ -221,17 +221,14 @@ def _get_shift_amount_type(node: vy_ast.ExprNode) -> VyperType:
     validate_expected_type(node, IntegerT.unsigneds())
     possible_types = get_possible_types_from_node(node)
 
-    # an amount that takes its type from literals, e.g.
-    # `(127 if flag else 0) + 1` or `1 << y`, can have several integer
-    # types. take the widest unsigned one: the narrowest would make
-    # `127 + 1` overflow `int8`, and a signed one would make operations
-    # inside the amount, such as `>>`, signed.
+    # take the widest unsigned type
     unsigned_types = [t for t in possible_types if isinstance(t, IntegerT) and not t.is_signed]
     if unsigned_types:
         return max(unsigned_types, key=lambda t: t.bits)
 
-    # e.g. `[][i]`, of type `Never`, which is a subtype of every type
-    return possible_types.pop()
+    # only remaining possibility which satisfies validate_expected_type(node, IntegerT.unsigneds())
+    assert possible_types == [BottomT()]
+    return BottomT()
 
 
 def _validate_address_code(node: vy_ast.Attribute, value_type: VyperType) -> None:
