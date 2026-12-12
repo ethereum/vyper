@@ -61,22 +61,6 @@ class CopyForwardingPolicy:
             return self.dfg._traverse_assign_chain(src)
         return src
 
-    def copies_equivalent(self, inst1: IRInstruction, inst2: IRInstruction) -> bool:
-        write_loc1 = self.base_ptr.get_write_location(inst1, addr_space.MEMORY)
-        write_loc2 = self.base_ptr.get_write_location(inst2, addr_space.MEMORY)
-        assert write_loc1 == write_loc2
-
-        if inst1 is inst2:
-            return True
-
-        if inst1.opcode != inst2.opcode:
-            return False
-
-        size1, src_op1, _ = inst1.operands
-        size2, src_op2, _ = inst2.operands
-
-        return self.dfg.are_equivalent(src_op1, src_op2) and self.dfg.are_equivalent(size1, size2)
-
     def should_block_forwarding(
         self,
         copy_inst: IRInstruction,
